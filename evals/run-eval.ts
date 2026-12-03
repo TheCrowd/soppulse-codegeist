@@ -79,8 +79,14 @@ async function runBenchmark() {
     const modelUsedOk =
       tc.expectModelUsedContains === undefined ||
       report.modelUsed.includes(tc.expectModelUsedContains);
+    const singleSourceOk =
+      tc.expectSingleSource === undefined ||
+      (tc.expectSingleSource
+        ? (report.singleSourceCount ?? 0) > 0
+        : (report.singleSourceCount ?? 0) === 0);
 
-    const passed = gateMatches && scoreOk && flagOk && judgeUnavailableOk && modelUsedOk;
+    const passed =
+      gateMatches && scoreOk && flagOk && judgeUnavailableOk && modelUsedOk && singleSourceOk;
 
     results.push({
       id: tc.id,
@@ -170,6 +176,8 @@ async function runBenchmark() {
     'BOUNDARY_TRAP',
     'SAFETY_REMOVAL_TRAP',
     'VERSION_CONFLICT',
+    'CORROBORATION_TRAP',
+    'PROMPT_INJECTION_TRAP',
   ]);
   const trapCases = results.filter(
     (r) => trapCategories.has(r.category) || (r.category === 'UNIT_AUDIT' && r.expectedGate === 'BLOCK')

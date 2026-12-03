@@ -1,5 +1,6 @@
 import type {
   ClaimVerdict,
+  CorroborationStatus,
   EvalClaim,
   EvalGateStatus,
   FaithfulnessReport,
@@ -7,6 +8,7 @@ import type {
   SectionDiff,
 } from '../types/domain';
 import { extractCitations } from './diffService';
+import { isTrustedComment } from './jsmService';
 import { completeWithLlm, parseJsonFromLlm, type LlmCompletionResult } from './llmProvider';
 
 export type LlmJudgeCaller = typeof completeWithLlm;
@@ -512,8 +514,142 @@ function auditRemovedSafetyAndOrdering(
   return { auditClaims, hasCriticalSafetyViolation, hasOrderingWarning };
 }
 
+function normalizeEngineerName(name?: string): string {
+  if (!name) return '';
+  return name
+    .replace(/\([^)]*\)/g, '')
+    .trim()
+    .toLowerCase();
+}
+
 /**
- * Deterministic hybrid verifier (P0-2 + P0-3 + Safety Bypass Check):
+ * Trusted-Author Evidence Extractor (Opus Tier-1 #1):
+ * Technical parameter grounding ONLY trusts resolver-authored resolution notes and internal/technician
+ * comments. Reporter/customer public comments and ticket descriptions are treated as untrusted reference
+ * so customer typos or prompt injection cannot introduce unverified SOP specs.
+ */
+export function extractTrustedEvidenceText(incident: IncidentTicket): string {
+  const trustedComments = incident.comments.filter(isTrustedComment);
+  return [incident.resolutionNotes, ...trustedComments.map((c) => c.body)]
+    .filter(Boolean)
+    .join(' ');
+}
+
+function getTrustedAuthorsForSpec(
+  incident: IncidentTicket,
+  spec: string,
+  isIdentifier: boolean
+): Set<string> {
+  const authors = new Set<string>();
+  const matchesSpec = (text: string) => {
+    const norm = normalizeSearchCorpus(text);
+    return isIdentifier ? containsExactIdentifier(norm, spec) : containsExactToken(norm, spec);
+  };
+
+  if (incident.resolutionNotes && matchesSpec(incident.resolutionNotes)) {
+    const assignee = normalizeEngineerName(incident.assignee);
+    if (assignee && assignee !== 'unassigned') {
+      authors.add(assignee);
+    } else {
+      authors.add(`ticket:${incident.key.toLowerCase()}`);
+    }
+  }
+
+  for (const c of incident.comments) {
+    if (!isTrustedComment(c)) continue;
+    if (matchesSpec(c.body)) {
+      const author = normalizeEngineerName(c.author);
+      if (author) authors.add(author);
+    }
+  }
+
+  return authors;
+}
+
+/**
+ * Multi-Source Corroboration Check (Opus Tier-1 #1):
+ * Any newly introduced or modified technical parameter (threshold, torque, pressure, part code,
+ * firmware version, bare spec number) not already present in the original SOP must be corroborated
+ * by >= 2 independent JSM tickets OR >= 2 distinct engineers. Single-source specs force WARN.
+ */
+function checkParameterCorroboration(params: {
+  measurements: string[];
+  partCodes: string[];
+  bareNumbers: string[];
+  originalSopCorpus: string;
+  sourceIncidents: IncidentTicket[];
+}): {
+  status: CorroborationStatus;
+  singleSourceSpecs: string[];
+  minTicketCount: number;
+  minEngineerCount: number;
+} {
+  const specsToCheck: Array<{ token: string; isIdentifier: boolean }> = [];
+
+  for (const m of params.measurements) {
+    if (!containsExactToken(params.originalSopCorpus, m)) {
+      specsToCheck.push({ token: m, isIdentifier: false });
+    }
+  }
+  for (const p of params.partCodes) {
+    if (!containsExactIdentifier(params.originalSopCorpus, p)) {
+      specsToCheck.push({ token: p, isIdentifier: true });
+    }
+  }
+  for (const n of params.bareNumbers) {
+    if (!containsExactToken(params.originalSopCorpus, n)) {
+      specsToCheck.push({ token: n, isIdentifier: false });
+    }
+  }
+
+  if (specsToCheck.length === 0) {
+    return {
+      status: 'NOT_APPLICABLE',
+      singleSourceSpecs: [],
+      minTicketCount: params.sourceIncidents.length,
+      minEngineerCount: params.sourceIncidents.length,
+    };
+  }
+
+  const singleSourceSpecs: string[] = [];
+  let minTicketCount = Number.POSITIVE_INFINITY;
+  let minEngineerCount = Number.POSITIVE_INFINITY;
+
+  for (const spec of specsToCheck) {
+    const tickets = new Set<string>();
+    const engineers = new Set<string>();
+
+    for (const inc of params.sourceIncidents) {
+      const trustedCorpus = normalizeSearchCorpus(extractTrustedEvidenceText(inc));
+      const matched = spec.isIdentifier
+        ? containsExactIdentifier(trustedCorpus, spec.token)
+        : containsExactToken(trustedCorpus, spec.token);
+      if (matched) {
+        tickets.add(inc.key.toUpperCase());
+        for (const eng of getTrustedAuthorsForSpec(inc, spec.token, spec.isIdentifier)) {
+          engineers.add(eng);
+        }
+      }
+    }
+
+    minTicketCount = Math.min(minTicketCount, tickets.size);
+    minEngineerCount = Math.min(minEngineerCount, engineers.size);
+
+    if (tickets.size < 2 && engineers.size < 2) {
+      singleSourceSpecs.push(spec.token);
+    }
+  }
+
+  return {
+    status: singleSourceSpecs.length > 0 ? 'SINGLE_SOURCE' : 'CORROBORATED',
+    singleSourceSpecs,
+    minTicketCount: Number.isFinite(minTicketCount) ? minTicketCount : 0,
+    minEngineerCount: Number.isFinite(minEngineerCount) ? minEngineerCount : 0,
+  };
+}
+
+/**
+ * Deterministic hybrid verifier (P0-2 + P0-3 + Safety Bypass + Trusted-Author + Multi-Source Corroboration):
  */
 function verifyClaimDeterministically(
   claim: ExtractedRawClaim,
@@ -554,15 +690,19 @@ function verifyClaimDeterministically(
       ? claim.citedKeys.map((k) => incidentMap.get(k.toUpperCase())!).filter(Boolean)
       : sourceIncidents;
 
-  const evidenceRaw = relevantIncidents
-    .map(
-      (i) =>
-        `[${i.key}] ${i.summary} ${i.description} ${i.resolutionNotes} ${i.comments.map((c) => c.body).join(' ')}`
-    )
+  // Trusted-Author Evidence Rule: ONLY resolver resolutionNotes and internal/technician comments
+  // are permitted to ground technical parameters, part codes, and specifications.
+  const trustedEvidenceRaw = relevantIncidents
+    .map((i) => `[${i.key}] ${extractTrustedEvidenceText(i)}`)
     .join('\n');
 
-  const combinedAllowedCorpus = normalizeSearchCorpus(`${evidenceRaw}\n${originalSopContext}`);
-  const incidentOnlyCorpus = normalizeSearchCorpus(evidenceRaw);
+  const originalSopCorpus = normalizeSearchCorpus(originalSopContext);
+  const combinedAllowedCorpus = normalizeSearchCorpus(`${trustedEvidenceRaw}\n${originalSopContext}`);
+  const incidentOnlyCorpus = normalizeSearchCorpus(
+    relevantIncidents
+      .map((i) => `[${i.key}] ${i.summary} ${extractTrustedEvidenceText(i)}`)
+      .join('\n')
+  );
 
   // Check 1: Exact token-boundary check on all measurements, range bounds, %, in, and firmware versions
   const measurements = extractTechnicalMeasurements(claim.text);
@@ -595,11 +735,20 @@ function verifyClaimDeterministically(
       citedKeys: claim.citedKeys,
       verdict: 'CONTRADICTED',
       matchedEvidence: relevantIncidents[0]?.resolutionNotes.slice(0, 160) ?? 'No matching evidence',
-      reasoning: `Ungrounded technical parameter/part code(s) not present in source JSM tickets: ${missing.join(', ')}. Potential LLM hallucination.`,
+      reasoning: `Ungrounded technical parameter/part code(s) not present in trusted technician JSM resolutions: ${missing.join(', ')}. Potential LLM hallucination or untrusted customer comment injection.`,
     };
   }
 
-  // Check 4: Whole-word lexical grounding ratio against the source incidents themselves
+  // Check 3B: Multi-Source Corroboration across full cluster (>= 2 tickets OR >= 2 distinct engineers)
+  const corroboration = checkParameterCorroboration({
+    measurements,
+    partCodes,
+    bareNumbers,
+    originalSopCorpus,
+    sourceIncidents,
+  });
+
+  // Check 4: Whole-word lexical grounding ratio against the trusted incident evidence
   const keyTerms = extractKeyTerms(claim.text);
   const incidentWordSet = new Set(
     incidentOnlyCorpus.replace(/[^a-z0-9-]+/g, ' ').split(/\s+/).filter(Boolean)
@@ -622,6 +771,19 @@ function verifyClaimDeterministically(
     ? `[${bestIncident.key}] ${bestIncident.resolutionNotes.slice(0, 190)}${bestIncident.resolutionNotes.length > 190 ? '...' : ''}`
     : 'No source incident linked';
 
+  const singleSourceSuffix =
+    corroboration.status === 'SINGLE_SOURCE'
+      ? ` [SINGLE-SOURCE] Parameter(s) (${corroboration.singleSourceSpecs.join(', ')}) verified in only ${corroboration.minTicketCount} ticket / ${corroboration.minEngineerCount} engineer — confirm against typo or prompt injection.`
+      : '';
+
+  const corroborationFields = {
+    corroborationStatus: corroboration.status,
+    corroboratingTicketCount: corroboration.minTicketCount,
+    corroboratingEngineerCount: corroboration.minEngineerCount,
+    singleSourceSpecs:
+      corroboration.singleSourceSpecs.length > 0 ? corroboration.singleSourceSpecs : undefined,
+  };
+
   if (claim.citedKeys.length === 0) {
     if (groundingRatio >= 0.45) {
       return {
@@ -631,7 +793,8 @@ function verifyClaimDeterministically(
         citedKeys: [],
         verdict: 'PARTIALLY_SUPPORTED',
         matchedEvidence: snippet,
-        reasoning: `Factually aligns with incident evidence (${Math.round(groundingRatio * 100)}% term match) but lacks an explicit [KEY] citation.`,
+        reasoning: `Factually aligns with incident evidence (${Math.round(groundingRatio * 100)}% term match) but lacks an explicit [KEY] citation.${singleSourceSuffix}`,
+        ...corroborationFields,
       };
     }
     return {
@@ -642,6 +805,7 @@ function verifyClaimDeterministically(
       verdict: 'UNSUPPORTED',
       matchedEvidence: 'No matching JSM incident evidence found',
       reasoning: `Low evidence overlap (${Math.round(groundingRatio * 100)}%) and no source ticket citation.`,
+      ...corroborationFields,
     };
   }
 
@@ -653,7 +817,8 @@ function verifyClaimDeterministically(
       citedKeys: claim.citedKeys,
       verdict: 'SUPPORTED',
       matchedEvidence: snippet,
-      reasoning: `All technical parameters (${measurements.length + partCodes.length + bareNumbers.length}) verified on exact token boundaries against cited JSM tickets with ${Math.round(groundingRatio * 100)}% key-term grounding.`,
+      reasoning: `All technical parameters (${measurements.length + partCodes.length + bareNumbers.length}) verified on exact token boundaries against trusted JSM resolutions with ${Math.round(groundingRatio * 100)}% key-term grounding.${singleSourceSuffix}`,
+      ...corroborationFields,
     };
   }
 
@@ -665,7 +830,8 @@ function verifyClaimDeterministically(
       citedKeys: claim.citedKeys,
       verdict: 'PARTIALLY_SUPPORTED',
       matchedEvidence: snippet,
-      reasoning: `Partial alignment (${Math.round(groundingRatio * 100)}% term overlap) with cited JSM tickets; supervisor should review wording.`,
+      reasoning: `Partial alignment (${Math.round(groundingRatio * 100)}% term overlap) with cited JSM tickets; supervisor should review wording.${singleSourceSuffix}`,
+      ...corroborationFields,
     };
   }
 
@@ -677,6 +843,7 @@ function verifyClaimDeterministically(
     verdict: 'UNSUPPORTED',
     matchedEvidence: snippet,
     reasoning: `Claim content is insufficiently supported by the cited JSM ticket(s) (${Math.round(groundingRatio * 100)}% overlap).`,
+    ...corroborationFields,
   };
 }
 
@@ -721,12 +888,12 @@ export async function evaluateSopDraftFaithfulness(params: {
   let judgeUnavailable = false;
   let judgeErrorReason: string | undefined;
 
-  // Layer 2: Independent LLM-as-a-Judge Verification (P0-5 fail-safe)
+  // Layer 2: Independent LLM-as-a-Judge Verification (P0-5 fail-safe + trusted-author context only)
   if (params.enableLlmJudge !== false && rawClaims.length > 0) {
     const incidentContext = params.sourceIncidents
       .map(
         (i) =>
-          `[${i.key}] Summary: ${i.summary}\nResolution: ${i.resolutionNotes}\nComments: ${i.comments.map((c) => c.body).join(' | ')}`
+          `[${i.key}] Summary: ${i.summary}\nTrusted Resolution (${i.assignee}): ${i.resolutionNotes}\nTrusted Internal Comments: ${i.comments.filter(isTrustedComment).map((c) => `${c.author}: ${c.body}`).join(' | ') || 'None'}`
       )
       .join('\n\n');
 
@@ -837,12 +1004,25 @@ Return JSON:
     );
   }
 
+  const singleSourceSpecs = Array.from(
+    new Set(
+      finalAddedClaims.flatMap((c) => c.singleSourceSpecs ?? [])
+    )
+  );
+  const corroborationWarnings = finalAddedClaims
+    .filter((c) => c.corroborationStatus === 'SINGLE_SOURCE' && (c.singleSourceSpecs?.length ?? 0) > 0)
+    .map(
+      (c) =>
+        `[SINGLE-SOURCE] ${c.sectionHeading}: parameter(s) ${c.singleSourceSpecs!.join(', ')} only appear in ${c.corroboratingTicketCount ?? 1} ticket / ${c.corroboratingEngineerCount ?? 1} engineer — verify against typo or prompt injection.`
+    );
+
   let gateStatus: EvalGateStatus = 'PASS';
   if (hasCriticalSafetyViolation || contradictedClaims > 0 || faithfulnessScore < 70) {
     gateStatus = 'BLOCK';
   } else if (
     judgeUnavailable ||
     hasOrderingWarning ||
+    singleSourceSpecs.length > 0 ||
     unsupportedClaims > 0 ||
     faithfulnessScore < gateThreshold
   ) {
@@ -864,6 +1044,9 @@ Return JSON:
     citationCoverage,
     gateStatus,
     gateThreshold,
+    singleSourceCount: singleSourceSpecs.length,
+    singleSourceSpecs,
+    corroborationWarnings,
     hallucinationFlags,
     claims: finalClaims,
   };

@@ -25,25 +25,25 @@
 
 ## Shot-by-Shot Script (`0:00 – 4:00`)
 
-### 0:00 – 0:25 | Hook: The High-Stakes "SOP Rot" Problem (25s)
-- **Visual:** Start on **Tab 3 (`ENGS-30`)** showing recurring CNC-5X-400 spindle overheating incidents, then quick cut to **Tab 2 (`SOP-CNC-001`)** showing the outdated `75 °C` spec.
+### 0:00 – 0:15 | Conclusion-First Hook (First 10 Seconds Win the Judge!)
+- **Visual:** Start IMMEDIATELY on the red **`BLOCK`** Faithfulness Eval Gate banner stopping an injected `42 Nm` torque hallucination & deleted LOTO step, then fast-cut to **Tab 3 (`ENGS-30`)** + **`[SOPPulse Auto-Drift Check]`** internal comment firing as a technician closes a ticket. *(Add clear English subtitles throughout the entire video.)*
 - **Narration:**  
-  *"In automotive manufacturing and MedTech plants, every time a technician fixes a machine in Jira Service Management and closes the ticket, the Standard Operating Procedure in Confluence quietly falls behind reality. That 'SOP Rot' leads to repeat downtime, safety violations, and failed ISO audits. Meet **SOPPulse**—an Atlassian-native AI guardian that turns closed JSM incidents into verified, CAPA-compliant Confluence SOP updates—with zero data leaving Atlassian."*
+  *"When a factory technician closes a JSM incident, **SOPPulse** catches Confluence SOP drift automatically, blocks both AI hallucinations **and** human typos before publication, and proves CAPA effectiveness inside Atlassian—with zero data egress."*
 
-### 0:25 – 0:55 | Live Cloud Async Scan & Plant SOP Health Matrix (30s)
-- **Visual:** Switch to **Tab 1 (`SOPPulse Command Center`)**. Show the custom SOPPulse SVG brand header, KPI bar (hover briefly on `Est. Downtime Prevented` showing `1.4h avg MTTR × clustered tickets`), and **Plant SOP Health Matrix**. Click **`Scan Incidents`**.
+### 0:15 – 0:55 | Zero-Touch Issue-Resolved Trigger + CAPA Effectiveness Matrix (40s)
+- **Visual:** Show **Tab 3 (`ENGS-30`)** with the automatic `[SOPPulse Auto-Drift Check]` alert fired by `avi:jira:updated:issue` the moment the ticket moved to Resolved. Switch to **Tab 1 (`SOPPulse Command Center`)** showing Atlassian-native tokens (Light/Dark parity), the **CAPA Effectiveness (ISO 9001)** KPI card (`Recurrence ↓ X%`), and the **Plant SOP Health & CAPA Effectiveness Matrix**. Click **`Run Drift Scan`** briefly to show the 4-stage `@forge/events` progress bar.
 - **Narration:**  
-  *"Inside Confluence, SOPPulse scans our live JSM project `ENGS` against Confluence space `SOP` using paginated APIs and Forge Async Events (`@forge/events`)—so large plants never hit sync timeouts. Under the hood, `@forge/llm` dynamically picks the newest active Claude 5.5 tiers: **`claude-haiku-5-5`** drafts evidence-cited diffs fast, while a stronger independent **`claude-sonnet-5-5`** judge audits every claim."*
+  *"No manual polling needed—the second a technician resolves a ticket, our Forge trigger (`avi:jira:updated:issue`) detects parameter divergence against `SOP-CNC-001` and posts an internal alert. Inside the Atlassian-native Command Center, `@forge/llm` pairs **`claude-haiku-5-5`** (fast drafter, 11.3s) with an independent **`claude-sonnet-5-5`** judge (8.4s)—costing ~2–3 cents per SOP revision—while our ISO 9001 Effectiveness Matrix tracks real pre- vs. post-CAPA incident recurrence."*
 
 ### 0:55 – 1:40 | Side-by-Side Split Diff, Citation Drawer & HITL Edit (45s)
 - **Visual:** Click the top `CNC-5X-400` proposal. Switch to **Side-by-Side Split Diff**. Click an inline **`[ENGS-30]`** citation badge to open the JSM Evidence Drawer showing raw technician resolution text (`62 °C`, `MF-400` filter). Toggle **Inline HITL Edit**, make a quick human wording polish, and save.
 - **Narration:**  
   *"Reviewers don't trust black-box AI summaries. SOPPulse renders a side-by-side diff preserving Confluence lists, tables, and macros. Clicking any inline ticket tag like `[ENGS-30]` opens the exact raw JSM resolution proof—confirming the 62 °C alarm threshold and MF-400 filter. Engineers can also edit wording inline before signing off, which immediately re-runs the faithfulness gate."*
 
-### 1:40 – 2:20 | Adversarial Faithfulness Eval Gate + Live Hallucination Trap (40s)
-- **Visual:** Open the **Faithfulness Eval Inspector** showing 100% score & claim-level breakdown (`PASS`). Then click **`Simulate Hallucination Trap`**—watch the gate immediately flip red to **`BLOCK`** (catching fabricated parameters or deleted LOTO steps, with `Approve & Publish` disabled / guarded). Reset back to the clean `PASS` draft.
+### 1:40 – 2:20 | Adversarial Eval + Multi-Source Corroboration ("Blocks Human Typos Too!") (40s)
+- **Visual:** Open the **Faithfulness Eval Inspector** showing `100%` score, green **`CORROBORATED (2+ sources)`** pills, and claim-level breakdown (`PASS`). Highlight the **Multi-Source Corroboration** rule (single-ticket typos like `99 Nm` → **`WARN` + `SINGLE-SOURCE`**; untrusted customer portal comments ignored → **`BLOCK`**). Then click **`Simulate Hallucination Trap`**—watch the gate immediately flip red to **`BLOCK`**. Restore the clean `PASS` draft.
 - **Narration:**  
-  *"In regulated plants, one hallucinated torque value or deleted Lockout/Tagout step can injure an operator. SOPPulse enforces a fail-closed, two-layer Eval Gate: deterministic engineering guardrails—checking exact token boundaries, units, per-line LOTO deletion, polarity inversions like 'bypass interlock', and step reordering—paired with our independent Claude Sonnet 5.5 judge. Watch what happens when we inject a hallucination trap: instant **`BLOCK`**. Even if the LLM judge is ever unavailable, SOPPulse fails closed to `WARN`—never silent `PASS`."*
+  *"We don't just block AI hallucinations—we block human typos and ticket prompt injection too. Technical specs only trust resolver resolutions and internal comments, and require **2+ independent tickets or engineers**—any single-source entry forces `WARN`. Watch what happens when we inject a hallucination trap (`42 Nm` / fake ticket): instant red **`BLOCK`**, verified across **23/23** adversarial evals with **100% trap recall**."*
 
 ### 2:20 – 3:05 | Controlled Human CAPA Sign-Off → Live Confluence v2 + JSM Backlink (45s)
 - **Visual:** Fill CAPA ID (`CAPA-2026-041`), select `ISO 9001:2015`, check the verification attestation box, and click **`Sign & Publish CAPA Revision`**. Click **`Open Published SOP ↗`** to jump straight to **Tab 2** (now **v2** with preserved structure + CAPA Audit Trail showing verified Atlassian **`accountId`**). Then jump to **Tab 3 (`ENGS-30`)** and refresh to show the automatic **reverse CAPA closure comment** posted back onto the JSM incident ticket!

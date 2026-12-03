@@ -68,6 +68,27 @@ export const EvalInspector: React.FC<EvalInspectorProps> = ({
         </div>
       )}
 
+      {(activeReport.singleSourceSpecs?.length ?? 0) > 0 && (
+        <div className="callout callout-warn">
+          <strong style={{ display: 'block', marginBottom: 4 }}>
+            Single-Source Parameter Warning — Multi-Source Corroboration Required ({activeReport.singleSourceSpecs!.length} spec
+            {activeReport.singleSourceSpecs!.length > 1 ? 's' : ''})
+          </strong>
+          <div style={{ fontSize: 12.5 }}>
+            Parameter(s){' '}
+            {activeReport.singleSourceSpecs!.map((spec) => (
+              <code key={spec} style={{ marginRight: 6 }}>
+                {spec}
+              </code>
+            ))}{' '}
+            appeared in only <strong>1 ticket / 1 engineer</strong>. To protect against human typos
+            or ticket prompt injection (customer/reporter comments are already excluded), gate status
+            is held at <strong>{activeReport.gateStatus}</strong> until corroborated or verified by a
+            supervisor.
+          </div>
+        </div>
+      )}
+
       <div className={gateCalloutClass} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
         <div>
           <div style={{ fontWeight: 800, fontSize: 14, marginBottom: 4 }}>
@@ -167,9 +188,25 @@ export const EvalInspector: React.FC<EvalInspectorProps> = ({
         {activeReport.claims.map((claim) => (
           <div key={claim.claimId} className="claim-card">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                 <span className={verdictPillClass(claim.verdict)}>{claim.verdict}</span>
-                <span style={{ fontSize: 12, fontWeight: 700, color: '#44546f' }}>
+                {claim.corroborationStatus === 'SINGLE_SOURCE' && (
+                  <span
+                    className="pill pill-warn"
+                    title="Parameter verified in only 1 JSM ticket / 1 engineer — double-check against typo or prompt injection"
+                  >
+                    SINGLE-SOURCE ({claim.corroboratingTicketCount ?? 1} ticket)
+                  </span>
+                )}
+                {claim.corroborationStatus === 'CORROBORATED' && (
+                  <span
+                    className="pill pill-success"
+                    title="Independently corroborated across >= 2 tickets or >= 2 distinct engineers"
+                  >
+                    CORROBORATED ({claim.corroboratingTicketCount ?? 2}+ sources)
+                  </span>
+                )}
+                <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-secondary)' }}>
                   {claim.sectionHeading}
                 </span>
               </div>

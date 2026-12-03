@@ -34,11 +34,21 @@ import {
   type ConfluencePublishClient,
 } from './confluenceService';
 import { computeSectionDiff } from './diffService';
-import { evaluateSopDraftFaithfulness, type LlmJudgeCaller } from './evalService';
+import { computeSopEffectivenessMatrix } from './effectivenessService';
+import {
+  containsExactIdentifier,
+  containsExactToken,
+  evaluateSopDraftFaithfulness,
+  extractPartAndCodeIdentifiers,
+  extractTechnicalMeasurements,
+  extractTrustedEvidenceText,
+  type LlmJudgeCaller,
+} from './evalService';
 import {
   fetchClosedJsmIncidents,
   fetchIncidentByKey,
   postCapaClosureCommentsToJsm,
+  postDriftAlertCommentToJsm,
   type JsmCommentClient,
 } from './jsmService';
 import { generateSopRevisionDraft } from './sopHealerService';
@@ -817,6 +827,33 @@ export async function getDashboardSnapshot(): Promise<DashboardSnapshot> {
   const auditLog = await getAuditLog();
   const activeJob = await getActiveScanJob();
 
+  // Compute ISO 9001 / 13485 CAPA Effectiveness Verification from closed JSM incidents vs. SOP publish dates
+  let allIncidentsForEffectiveness: IncidentTicket[] = [];
+  try {
+    const jsmAll = await fetchClosedJsmIncidents({
+      projectKey: config.jsmProjectKey,
+      lookbackDays: Math.max(config.lookbackDays, 60),
+      demoModeFallback: config.demoModeFallback,
+    });
+    allIncidentsForEffectiveness = jsmAll.incidents;
+  } catch {
+    // Fall back to source incidents already cached on proposals if Jira is transiently unavailable
+    const seen = new Map<string, IncidentTicket>();
+    for (const p of proposals) {
+      for (const inc of p.sourceIncidents) {
+        seen.set(inc.key.toUpperCase(), inc);
+      }
+    }
+    allIncidentsForEffectiveness = Array.from(seen.values());
+  }
+
+  const effectiveness = computeSopEffectivenessMatrix({
+    sops: confRes.sops,
+    proposals,
+    incidents: allIncidentsForEffectiveness,
+    windowDays: config.lookbackDays,
+  });
+
   const activeDriftAlerts = proposals.filter(
     (p) => p.status === 'PENDING_REVIEW' || p.status === 'AWAITING_CAPA_SIGN_OFF'
   ).length;
@@ -827,7 +864,7 @@ export async function getDashboardSnapshot(): Promise<DashboardSnapshot> {
           proposals.reduce((sum, p) => sum + p.faithfulness.faithfulnessScore, 0) / proposals.length
         )
       : 100;
-  const incidentsAnalyzed = recentRuns[0]?.incidentsScanned ?? 0;
+  const incidentsAnalyzed = recentRuns[0]?.incidentsScanned ?? allIncidentsForEffectiveness.length;
   const estimatedHoursSaved = Number(
     (proposals.reduce((sum, p) => sum + p.sourceIncidents.length, 0) * 1.4).toFixed(1)
   );
@@ -837,6 +874,7 @@ export async function getDashboardSnapshot(): Promise<DashboardSnapshot> {
     proposals,
     clusters,
     sops: confRes.sops,
+    effectivenessBySopPageId: effectiveness.bySopPageId,
     recentRuns,
     auditLog,
     activeJob,
@@ -846,6 +884,8 @@ export async function getDashboardSnapshot(): Promise<DashboardSnapshot> {
       meanFaithfulnessScore,
       incidentsAnalyzed,
       estimatedHoursSaved,
+      verifiedRecurrenceReductionPct: effectiveness.overallReductionPct,
+      verifiedCapaCount: effectiveness.verifiedCapaCount,
     },
     dataSource,
   };
@@ -905,5 +945,183 @@ export async function getIssueDriftContext(issueKey: string): Promise<{
     matchConfidence: bestScore,
     existingProposal,
     relatedIncidentCount: existingProposal?.sourceIncidents.length ?? 1,
+  };
+}
+
+const RESOLVED_STATUS_REGEX = /\b(?:resolved|done|closed|completed|fixed)\b/i;
+
+export function isResolvedStatusTransition(params: {
+  changelogItems?: Array<{ field?: string; fromString?: string; toString?: string }>;
+  statusName?: string;
+  statusCategoryKey?: string;
+}): boolean {
+  const items = params.changelogItems ?? [];
+  if (items.length > 0) {
+    const statusChange = items.find((i) => (i.field ?? '').toLowerCase() === 'status');
+    if (!statusChange) return false;
+    const wasAlreadyDone = RESOLVED_STATUS_REGEX.test(statusChange.fromString ?? '');
+    const isNowDone = RESOLVED_STATUS_REGEX.test(statusChange.toString ?? '');
+    return isNowDone && !wasAlreadyDone;
+  }
+  return (
+    params.statusCategoryKey?.toLowerCase() === 'done' ||
+    RESOLVED_STATUS_REGEX.test(params.statusName ?? '')
+  );
+}
+
+/**
+ * Event-Driven Zero-Touch Drift Check (Opus Tier-1 #3):
+ * Triggered automatically on `avi:jira:updated:issue` when a JSM ticket transitions to Resolved/Done.
+ * Compares trusted technician resolution parameters against the matched Confluence SOP; if divergent,
+ * posts a single idempotent internal drift alert comment linking straight to Command Center.
+ */
+export async function handleIssueResolvedDriftCheck(params: {
+  issueKey: string;
+  projectKey?: string;
+  jsmCommentClient?: JsmCommentClient;
+}): Promise<{
+  checked: boolean;
+  driftDetected: boolean;
+  commentPosted: boolean;
+  divergentSpecs: string[];
+  matchedSopTitle?: string;
+  reason?: string;
+}> {
+  const config = await getConfig();
+  const issueProject = (params.projectKey ?? params.issueKey.split('-')[0] ?? '').toUpperCase();
+  if (
+    config.jsmProjectKey &&
+    issueProject &&
+    issueProject !== config.jsmProjectKey.toUpperCase() &&
+    !config.demoModeFallback
+  ) {
+    return {
+      checked: false,
+      driftDetected: false,
+      commentPosted: false,
+      divergentSpecs: [],
+      reason: `Ignored project ${issueProject} (configured: ${config.jsmProjectKey})`,
+    };
+  }
+
+  const incident = await fetchIncidentByKey(params.issueKey, {
+    demoModeFallback: config.demoModeFallback,
+  });
+  if (!incident) {
+    return {
+      checked: false,
+      driftDetected: false,
+      commentPosted: false,
+      divergentSpecs: [],
+      reason: `Issue ${params.issueKey} not found`,
+    };
+  }
+
+  // Idempotency guard: never post duplicate drift comments on the same ticket
+  const alreadyAlerted = incident.comments.some(
+    (c) =>
+      c.body.includes('[SOPPulse Auto-Drift Check]') ||
+      c.body.includes('[SOPPulse Controlled CAPA Update]')
+  );
+  if (alreadyAlerted) {
+    return {
+      checked: true,
+      driftDetected: false,
+      commentPosted: false,
+      divergentSpecs: [],
+      reason: 'Already alerted or closed via SOPPulse CAPA',
+    };
+  }
+
+  const { sops } = await fetchConfluenceSops(config.confluenceSpaceKey, {
+    demoModeFallback: config.demoModeFallback,
+  });
+  if (sops.length === 0) {
+    return {
+      checked: true,
+      driftDetected: false,
+      commentPosted: false,
+      divergentSpecs: [],
+      reason: 'No Confluence SOPs found in configured space',
+    };
+  }
+
+  let bestSop: SopDocument | null = null;
+  let bestScore = 0;
+  for (const sop of sops) {
+    const score = scoreSopMatch([incident], sop);
+    if (score > bestScore) {
+      bestScore = score;
+      bestSop = sop;
+    }
+  }
+
+  if (!bestSop || bestScore < 0.35) {
+    return {
+      checked: true,
+      driftDetected: false,
+      commentPosted: false,
+      divergentSpecs: [],
+      reason: 'No matching Confluence SOP above confidence threshold',
+    };
+  }
+
+  const trustedText = extractTrustedEvidenceText(incident);
+  const sopCorpus = bestSop.sections.map((s) => `${s.heading} ${s.plainText}`).join('\n').toLowerCase();
+
+  const ticketMeasurements = extractTechnicalMeasurements(trustedText);
+  const ticketParts = extractPartAndCodeIdentifiers(trustedText);
+
+  const divergentMeasurements = ticketMeasurements.filter(
+    (m) => !containsExactToken(sopCorpus, m)
+  );
+  const divergentParts = ticketParts.filter((p) => !containsExactIdentifier(sopCorpus, p));
+  const divergentSpecs = Array.from(new Set([...divergentMeasurements, ...divergentParts]));
+
+  if (divergentSpecs.length === 0) {
+    return {
+      checked: true,
+      driftDetected: false,
+      commentPosted: false,
+      divergentSpecs: [],
+      matchedSopTitle: bestSop.title,
+      reason: 'Resolution parameters align with current Confluence SOP',
+    };
+  }
+
+  const proposals = await getProposals();
+  const linkedProposal = proposals.find((p) => p.sopPageId === bestSop!.pageId);
+  const commandCenterUrl = buildCommandCenterUrl(
+    config.confluenceSpaceKey,
+    linkedProposal?.proposalId
+  );
+
+  const commentPosted = await postDriftAlertCommentToJsm({
+    issueKey: incident.key,
+    sopTitle: bestSop.title,
+    sopVersion: bestSop.version,
+    divergentSpecs,
+    commandCenterUrl,
+    proposalId: linkedProposal?.proposalId,
+    client: params.jsmCommentClient,
+  });
+
+  if (commentPosted) {
+    await appendAuditEntry({
+      action: 'DRIFT_ALERT_POSTED',
+      actor: 'Jira Resolved Auto-Trigger',
+      proposalId: linkedProposal?.proposalId,
+      sopPageId: bestSop.pageId,
+      sopTitle: bestSop.title,
+      details: `Auto-detected drift on resolved ${incident.key} vs ${bestSop.title} v${bestSop.version} (${divergentSpecs.slice(0, 5).join(', ')}). Posted internal alert comment.`,
+    });
+  }
+
+  return {
+    checked: true,
+    driftDetected: true,
+    commentPosted,
+    divergentSpecs,
+    matchedSopTitle: bestSop.title,
   };
 }

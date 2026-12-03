@@ -22,6 +22,8 @@ export interface IncidentComment {
   author: string;
   body: string;
   createdAt: string;
+  isInternal?: boolean;
+  authorRole?: 'ASSIGNEE' | 'AGENT' | 'REPORTER' | 'CUSTOMER';
 }
 
 export interface IncidentTicket {
@@ -38,6 +40,7 @@ export interface IncidentTicket {
   status: string;
   closedAt: string;
   assignee: string;
+  reporter?: string;
   webUrl?: string;
 }
 
@@ -69,6 +72,8 @@ export interface SectionDiff {
   lines: DiffLine[];
 }
 
+export type CorroborationStatus = 'CORROBORATED' | 'SINGLE_SOURCE' | 'NOT_APPLICABLE';
+
 export interface EvalClaim {
   claimId: string;
   text: string;
@@ -77,6 +82,10 @@ export interface EvalClaim {
   verdict: ClaimVerdict;
   matchedEvidence: string;
   reasoning: string;
+  corroborationStatus?: CorroborationStatus;
+  corroboratingTicketCount?: number;
+  corroboratingEngineerCount?: number;
+  singleSourceSpecs?: string[];
 }
 
 export interface FaithfulnessReport {
@@ -94,6 +103,9 @@ export interface FaithfulnessReport {
   citationCoverage: number;
   gateStatus: EvalGateStatus;
   gateThreshold: number;
+  singleSourceCount?: number;
+  singleSourceSpecs?: string[];
+  corroborationWarnings?: string[];
   hallucinationFlags: string[];
   claims: EvalClaim[];
 }
@@ -176,12 +188,33 @@ export interface SopSummary {
   updatedAt: string;
 }
 
+export type CapaEffectivenessStatus =
+  | 'VERIFIED_REDUCTION'
+  | 'MONITORING'
+  | 'REGRESSION'
+  | 'NO_PUBLISHED_CAPA';
+
+export interface SopEffectivenessRecord {
+  sopPageId: string;
+  sopTitle: string;
+  equipmentId: string;
+  status: CapaEffectivenessStatus;
+  publishedVersion: number;
+  publishedAt?: string;
+  capaId?: string;
+  windowDays: number;
+  prePublishIncidents: number;
+  postPublishIncidents: number;
+  recurrenceDeltaPct: number | null;
+}
+
 export interface DashboardSnapshot {
   setupRequired?: boolean;
   errorMessage?: string;
   config?: AppConfig;
   proposals: SopProposal[];
   sops?: SopSummary[];
+  effectivenessBySopPageId?: Record<string, SopEffectivenessRecord>;
   auditLog: AuditLogEntry[];
   activeJob?: ActiveScanJob | null;
   metrics: {
@@ -190,6 +223,8 @@ export interface DashboardSnapshot {
     meanFaithfulnessScore: number;
     incidentsAnalyzed: number;
     estimatedHoursSaved: number;
+    verifiedRecurrenceReductionPct?: number | null;
+    verifiedCapaCount?: number;
   };
   dataSource: 'LIVE_ATLASSIAN' | 'DEMO_SANDBOX';
 }

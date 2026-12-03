@@ -5,6 +5,7 @@ import type {
   SopDocument,
 } from '../types/domain';
 import { computeSectionDiff } from './diffService';
+import { isTrustedComment } from './jsmService';
 import { completeWithLlm, parseJsonFromLlm } from './llmProvider';
 
 export interface SopDraftGenerationOutput {
@@ -38,12 +39,14 @@ function buildDraftPrompt(cluster: IncidentCluster, sop: SopDocument): string {
 
   const incidentBody = cluster.incidents
     .map((inc) => {
-      const comments = inc.comments.map((c) => `  - ${c.author}: ${c.body}`).join('\n');
+      const comments = inc.comments
+        .filter(isTrustedComment)
+        .map((c) => `  - ${c.author}: ${c.body}`)
+        .join('\n');
       return [
         `[${inc.key}] (${inc.severity}) ${inc.summary}`,
-        `Description: ${inc.description}`,
-        `Resolution: ${inc.resolutionNotes}`,
-        comments ? `Field Comments:\n${comments}` : '',
+        `Trusted Resolution (${inc.assignee}): ${inc.resolutionNotes}`,
+        comments ? `Trusted Internal Comments:\n${comments}` : '',
       ]
         .filter(Boolean)
         .join('\n');

@@ -71,27 +71,43 @@ Generic AI "summarize & overwrite" bots make this **worse** in regulated environ
 
 ---
 
+## Devpost Visual Packaging Checklist (First Impressions Matter)
+
+- **Cover / Thumbnail Image:** Use a high-contrast screenshot of the **Red `BLOCK` Hallucination Gate** catching an injected `42 Nm` torque / fake ticket trap (NOT a plain logo — grabs judge attention immediately).
+- **5-Image Gallery Order:**
+  1. System Architecture Diagram (Zero-Egress *Runs on Atlassian* + Tiered Claude 5.5 + Event Trigger).
+  2. Plant SOP Health & ISO CAPA Effectiveness Matrix (`Recurrence ↓ X%`) in Atlassian Design Tokens.
+  3. Side-by-Side Split Diff + Clickable `[ENGS-30]` Evidence Drawer + Inline HITL Editor.
+  4. Faithfulness Eval Gate (`BLOCK` Trap + `SINGLE-SOURCE` Multi-Source Corroboration Guard).
+  5. Live Confluence v2 CAPA Audit Trail (`approverAccountId`) + Automatic JSM Reverse CAPA Closure Comment.
+- **Industry Practitioner Validation Quote (Optional High-Impact Add-On):**  
+  > *"[Insert 1–2 sentence quote from a real Manufacturing / MedTech QA Manager or Quality Engineer after previewing the 2-minute clip — e.g. 'SOP and CAPA drift is the #1 finding in every ISO 9001/13485 audit we run.']"*
+- **Pre-Submission Incognito Check:** Verify 24h before deadline in an incognito browser that the YouTube video is Public (with English subtitles), GitHub repo is Public (with CI badge green), install link works, and a **non-admin user** cannot modify `updateConfig` thresholds.
+
+---
+
 ## Accomplishments That We're Proud Of
 
-- **Verified Runs on Atlassian (`v3.0.0`):** Zero external egress across both `development` and `production` deployments, keeping sensitive factory and MedTech CAPA records strictly inside Atlassian Cloud.
-- **Reproducible 21/21 Adversarial Eval Benchmark & 16/16 Security Unit Tests:** `100%` grounded faithfulness, **`14/14 (100%)` adversarial trap recall**, `100%/100%` clustering precision & recall, and `0` Forge lint errors/warnings.
-- **Real Cloud `@forge/llm` Tiered Telemetry:** Verified live in Forge Cloud with `claude-haiku-5-5` (11.3s / 5,549 tokens) drafting and `claude-sonnet-5-5` (8.4s / 3,411 tokens) judging.
-- **True Bidirectional CAPA Closed Loop:** JSM Incidents → Confluence SOP v2 (`asUser()` + `accountId`) → Reverse CAPA Closure Comments posted back to every source JSM ticket.
+- **Verified Runs on Atlassian (`v3.1.0`):** Zero external egress across both `development` and `production` deployments, keeping sensitive factory and MedTech CAPA records strictly inside Atlassian Cloud.
+- **Reproducible 23/23 Adversarial Eval Benchmark & 19/19 Security Unit Tests:** `100%` grounded faithfulness, **`16/16 (100%)` adversarial trap recall** (including single-source human typo protection `EVAL-22` and customer comment prompt-injection defense `EVAL-23`), `100%/100%` clustering precision & recall, and `0` Forge lint errors/warnings.
+- **Real Cloud `@forge/llm` Unit Economics:** Verified live in Forge Cloud with `claude-haiku-5-5` (`11.33s` / `5,549 tokens`) drafting and `claude-sonnet-5-5` (`8.43s` / `3,411 tokens`) judging — **~19.8s end-to-end and ~\$0.02–\$0.03 compute equivalent per controlled SOP revision**.
+- **Event-Driven Zero-Touch Trigger + ISO CAPA Effectiveness Loop:** `avi:jira:updated:issue` flags SOP drift the instant a technician resolves a ticket; published CAPAs post reverse closure comments to JSM and track real pre- vs. post-CAPA incident recurrence (`Recurrence ↓ X%`).
 
 ---
 
 ## What We Learned
 
 - **Separation of Drafter vs. Judge Matters:** Pairing a fast drafter (`claude-haiku-5-5`) with a stronger independent judge (`claude-sonnet-5-5`) plus deterministic engineering guardrails gives far better latency, cost efficiency, and safety reliability than using one model to grade its own work.
+- **Guardrails Must Defend Against Humans Too, Not Just AI:** Multi-source corroboration (≥ 2 tickets or ≥ 2 engineers) plus trusted-author filtering (excluding customer/reporter comments) stops both accidental technician typos and ticket-based prompt injection.
 - **Governance Must Be Enforced in the Backend, Not Prompts:** Prompt instructions alone cannot stop an agent from bypassing a compliance gate; removing `forceOverride` from `manifest.yml` and enforcing authenticated `asUser()` state machines in `workflowService.ts` guarantees compliance across UI, Rovo, and MCP alike.
 
 ---
 
 ## What's Next for SOPPulse
 
+- **JSM Assets Native Equipment Linking:** Reading structured JSM Assets / CMDB equipment objects linked directly to incident tickets for 100% deterministic asset-to-SOP routing across multi-plant fleets (eliminating regex inference).
 - **21 CFR Part 11 Multi-Signature Workflows:** Sequential Quality Assurance + Plant Safety Officer dual sign-offs with periodic SOP review reminders.
 - **Confluence Attachment & Diagram Drift:** Extending claim verification to embedded P&ID schematics and calibration tables.
-- **Enterprise Multi-Plant Rollout:** Cross-space SOP fleet dashboards and automated effectiveness verification (confirming repeat JSM incident rates drop 30 days post-SOP publication).
 
 ---
 

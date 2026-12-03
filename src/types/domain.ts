@@ -4,6 +4,8 @@ export interface IncidentComment {
   author: string;
   body: string;
   createdAt: string;
+  isInternal?: boolean;
+  authorRole?: 'ASSIGNEE' | 'AGENT' | 'REPORTER' | 'CUSTOMER';
 }
 
 export interface IncidentTicket {
@@ -20,6 +22,7 @@ export interface IncidentTicket {
   status: string;
   closedAt: string;
   assignee: string;
+  reporter?: string;
   webUrl?: string;
 }
 
@@ -101,6 +104,8 @@ export type ClaimVerdict =
   | 'UNSUPPORTED'
   | 'CONTRADICTED';
 
+export type CorroborationStatus = 'CORROBORATED' | 'SINGLE_SOURCE' | 'NOT_APPLICABLE';
+
 export interface EvalClaim {
   claimId: string;
   text: string;
@@ -109,6 +114,10 @@ export interface EvalClaim {
   verdict: ClaimVerdict;
   matchedEvidence: string;
   reasoning: string;
+  corroborationStatus?: CorroborationStatus;
+  corroboratingTicketCount?: number;
+  corroboratingEngineerCount?: number;
+  singleSourceSpecs?: string[];
 }
 
 export type EvalGateStatus = 'PASS' | 'WARN' | 'BLOCK';
@@ -128,6 +137,9 @@ export interface FaithfulnessReport {
   citationCoverage: number; // 0-100
   gateStatus: EvalGateStatus;
   gateThreshold: number;
+  singleSourceCount?: number;
+  singleSourceSpecs?: string[];
+  corroborationWarnings?: string[];
   hallucinationFlags: string[];
   claims: EvalClaim[];
 }
@@ -185,7 +197,13 @@ export interface SopProposal {
 
 export interface ScanRunRecord {
   runId: string;
-  triggeredBy: 'SCHEDULED' | 'MANUAL_UI' | 'ROVO_AGENT' | 'MCP_TOOL' | 'JSM_PANEL';
+  triggeredBy:
+    | 'SCHEDULED'
+    | 'MANUAL_UI'
+    | 'ROVO_AGENT'
+    | 'MCP_TOOL'
+    | 'JSM_PANEL'
+    | 'ISSUE_RESOLVED_TRIGGER';
   startedAt: string;
   completedAt?: string;
   status: 'QUEUED' | 'RUNNING' | 'COMPLETED' | 'FAILED';
@@ -205,13 +223,34 @@ export interface AuditLogEntry {
     | 'APPROVAL_REQUESTED'
     | 'SOP_PUBLISHED'
     | 'DRAFT_REJECTED'
-    | 'CONFIG_UPDATED';
+    | 'CONFIG_UPDATED'
+    | 'DRIFT_ALERT_POSTED';
   actor: string;
   actorAccountId?: string;
   proposalId?: string;
   sopPageId?: string;
   sopTitle?: string;
   details: string;
+}
+
+export type CapaEffectivenessStatus =
+  | 'VERIFIED_REDUCTION'
+  | 'MONITORING'
+  | 'REGRESSION'
+  | 'NO_PUBLISHED_CAPA';
+
+export interface SopEffectivenessRecord {
+  sopPageId: string;
+  sopTitle: string;
+  equipmentId: string;
+  status: CapaEffectivenessStatus;
+  publishedVersion: number;
+  publishedAt?: string;
+  capaId?: string;
+  windowDays: number;
+  prePublishIncidents: number;
+  postPublishIncidents: number;
+  recurrenceDeltaPct: number | null; // negative = reduction, e.g. -67 => "Recurrence ↓ 67%"
 }
 
 export interface AppConfig {
@@ -249,6 +288,7 @@ export interface DashboardSnapshot {
   proposals: SopProposal[];
   clusters: IncidentCluster[];
   sops: SopDocument[];
+  effectivenessBySopPageId?: Record<string, SopEffectivenessRecord>;
   recentRuns: ScanRunRecord[];
   auditLog: AuditLogEntry[];
   activeJob?: ActiveScanJob | null;
@@ -258,6 +298,8 @@ export interface DashboardSnapshot {
     meanFaithfulnessScore: number;
     incidentsAnalyzed: number;
     estimatedHoursSaved: number;
+    verifiedRecurrenceReductionPct?: number | null;
+    verifiedCapaCount?: number;
   };
   dataSource: 'LIVE_ATLASSIAN' | 'DEMO_SANDBOX';
 }

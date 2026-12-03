@@ -131,7 +131,7 @@ export const SEED_INCIDENTS: IncidentTicket[] = [
     description:
       'Bearing temperature climbed from 58 C to 65 C rapidly during high-RPM finishing pass. Chiller outlet read normal at 20 C.',
     resolutionNotes:
-      'Replaced clogged 5-micron inline coolant micro-filter (MF-400) and purged air lock from spindle jacket bleed valve. Flowmeter recovered from 7 L/min to 21 L/min (spec minimum 18 L/min). Triggering cooldown at 62 C prevented bearing damage.',
+      'Replaced clogged 5-micron inline coolant micro-filter (MF-400) during Ti-6Al-4V finishing batch and purged air lock from spindle jacket bleed valve. Flowmeter recovered from 7 L/min to 21 L/min (spec minimum 18 L/min). Triggering cooldown at 62 C prevented bearing damage.',
     comments: [
       {
         author: 'Elena Rostova (Shift Lead)',
@@ -215,7 +215,7 @@ export const SEED_INCIDENTS: IncidentTicket[] = [
     description:
       'Spindle temperature crept above 62 C after 14 hours of continuous cutting.',
     resolutionNotes:
-      'Caught early using new 62 C action limit. Inline flowmeter dropped to 14 L/min; swapped MF-400 5-micron micro-filter and purged coolant jacket air bleed valve. Flow returned to 21 L/min.',
+      'Caught early using new 62 C action limit. Inline flowmeter dropped to 14 L/min; swapped MF-400 5-micron micro-filter and purged coolant jacket air bleed valve. Flow returned to 21 L/min, followed by 5-minute low-speed verification at 800 RPM.',
     comments: [],
     equipmentId: 'CNC-5X-400',
     component: 'Spindle Cooling',
@@ -277,7 +277,7 @@ export const SEED_INCIDENTS: IncidentTicket[] = [
     description:
       'Contractor followed SOP-202 literally and installed Part #OR-220-BN at 28 Nm. Seal failed within 36 hours causing floor coolant spill.',
     resolutionNotes:
-      'Cleaned spill, quarantined remaining #OR-220-BN stock for Bay 1-4, installed Viton FKM-75 O-ring kit (#OR-220-VT) torqued to 34 Nm (two-stage star pattern), and ran 15-minute pressure hold at 45 bar. Zero leakage observed.',
+      'Cleaned EcoCool-SX coolant spill, quarantined remaining #OR-220-BN stock for Bay 1-4, installed Viton FKM-75 O-ring kit (#OR-220-VT) torqued to 34 Nm (two-stage star pattern), and ran 15-minute pressure hold at 45 bar. Zero leakage observed.',
     comments: [
       {
         author: 'Priya Nair (Reliability Eng)',

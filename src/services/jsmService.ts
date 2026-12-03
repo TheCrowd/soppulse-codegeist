@@ -77,13 +77,16 @@ interface RawJiraIssue {
     priority?: { name?: string };
     labels?: string[];
     components?: Array<{ name: string }>;
-    assignee?: { displayName?: string };
+    assignee?: { accountId?: string; displayName?: string };
+    reporter?: { accountId?: string; displayName?: string };
     resolutiondate?: string;
     updated?: string;
     comment?: {
       comments?: Array<{
-        author?: { displayName?: string };
+        author?: { accountId?: string; displayName?: string; accountType?: string };
         body?: unknown;
+        jsdPublic?: boolean;
+        public?: boolean;
         createdAt?: string;
         created?: string;
       }>;
@@ -91,24 +94,75 @@ interface RawJiraIssue {
   };
 }
 
+/**
+ * Classifies whether a JSM comment comes from a trusted resolver/internal agent vs. an untrusted
+ * customer/reporter (Opus Tier-1 #1: customer/reporter text is reference-only and cannot ground SOP specs).
+ */
+export function isTrustedComment(comment: IncidentComment): boolean {
+  if (comment.authorRole === 'REPORTER' || comment.authorRole === 'CUSTOMER') {
+    return false;
+  }
+  return true;
+}
+
 function normalizeJiraIssue(issue: RawJiraIssue): IncidentTicket {
   const summary = issue.fields.summary ?? '';
   const description = extractAdfText(issue.fields.description);
   const rawComments = issue.fields.comment?.comments ?? [];
-  const comments: IncidentComment[] = rawComments.map((c) => ({
-    author: c.author?.displayName ?? 'Field Engineer',
-    body: extractAdfText(c.body),
-    createdAt: c.created ?? c.createdAt ?? new Date().toISOString(),
-  }));
+  const assigneeId = issue.fields.assignee?.accountId;
+  const assigneeName = issue.fields.assignee?.displayName ?? 'Unassigned';
+  const reporterId = issue.fields.reporter?.accountId;
+  const reporterName = issue.fields.reporter?.displayName;
 
-  const resolutionComment = [...comments]
+  const comments: IncidentComment[] = rawComments.map((c) => {
+    const authorName = c.author?.displayName ?? 'Field Engineer';
+    const authorId = c.author?.accountId;
+    const isAssignee = Boolean(
+      (assigneeId && authorId && assigneeId === authorId) ||
+        (assigneeName !== 'Unassigned' && authorName === assigneeName)
+    );
+    const isReporter = Boolean(
+      !isAssignee &&
+        ((reporterId && authorId && reporterId === authorId) ||
+          (reporterName && authorName === reporterName))
+    );
+    const isCustomerAccount = c.author?.accountType === 'customer';
+    const isPublicJsd = c.jsdPublic === true || c.public === true;
+    const isInternal = c.jsdPublic === false || c.public === false || isAssignee;
+
+    let authorRole: IncidentComment['authorRole'] = 'AGENT';
+    if (isAssignee) {
+      authorRole = 'ASSIGNEE';
+    } else if (isCustomerAccount) {
+      authorRole = 'CUSTOMER';
+    } else if (isReporter && isPublicJsd) {
+      authorRole = 'REPORTER';
+    } else if (isReporter) {
+      authorRole = 'REPORTER';
+    }
+
+    return {
+      author: authorName,
+      body: extractAdfText(c.body),
+      createdAt: c.created ?? c.createdAt ?? new Date().toISOString(),
+      isInternal,
+      authorRole,
+    };
+  });
+
+  // Trusted-Author Rule: resolutionNotes must ONLY pull from technician/internal comments, NEVER customer/reporter comments
+  const trustedComments = comments.filter(isTrustedComment);
+
+  const resolutionComment = [...trustedComments]
     .reverse()
     .find((c) =>
       /resolution|root cause|fixed|replaced|verified|reintegrate|torqued|flow/i.test(c.body)
     );
 
   const resolutionNotes =
-    resolutionComment?.body || comments[comments.length - 1]?.body || description;
+    resolutionComment?.body ||
+    trustedComments[trustedComments.length - 1]?.body ||
+    description;
   const labels = issue.fields.labels ?? [];
   const componentName = issue.fields.components?.[0]?.name ?? 'Field Operations';
 
@@ -125,7 +179,8 @@ function normalizeJiraIssue(issue: RawJiraIssue): IncidentTicket {
     severity: mapPriorityToSeverity(issue.fields.priority?.name),
     status: issue.fields.status?.name ?? 'Closed',
     closedAt: issue.fields.resolutiondate ?? issue.fields.updated ?? new Date().toISOString(),
-    assignee: issue.fields.assignee?.displayName ?? 'Unassigned',
+    assignee: assigneeName,
+    reporter: reporterName,
     webUrl: `/browse/${issue.key}`,
   };
 }
@@ -172,6 +227,7 @@ export async function fetchClosedJsmIncidents(params: {
           'labels',
           'components',
           'assignee',
+          'reporter',
           'resolutiondate',
           'updated',
           'comment',
@@ -238,7 +294,7 @@ export async function fetchIncidentByKey(
     const response = await api
       .asApp()
       .requestJira(
-        route`/rest/api/3/issue/${issueKey}?fields=summary,description,status,priority,labels,components,assignee,resolutiondate,updated,comment`,
+        route`/rest/api/3/issue/${issueKey}?fields=summary,description,status,priority,labels,components,assignee,reporter,resolutiondate,updated,comment`,
         { headers: { Accept: 'application/json' } }
       );
 
@@ -421,4 +477,72 @@ export async function postCapaClosureCommentsToJsm(params: {
   await Promise.all(workers);
 
   return { postedCount, failedKeys };
+}
+
+/**
+ * Event-Driven Drift Alert (Opus Tier-1 #3):
+ * When a JSM ticket transitions to Resolved/Done and diverges from its matched Confluence SOP,
+ * posts a single idempotent internal alert comment linking straight to SOPPulse Command Center.
+ */
+export async function postDriftAlertCommentToJsm(params: {
+  issueKey: string;
+  sopTitle: string;
+  sopVersion: number;
+  divergentSpecs: string[];
+  commandCenterUrl: string;
+  proposalId?: string;
+  client?: JsmCommentClient;
+}): Promise<boolean> {
+  const marker = '[SOPPulse Auto-Drift Check]';
+  const specsLine =
+    params.divergentSpecs.length > 0
+      ? `• Divergent parameters / parts detected: ${params.divergentSpecs.slice(0, 8).join(', ')}\n`
+      : '';
+  const commentText =
+    `${marker} This ticket's resolution appears to diverge from ${params.sopTitle} (v${params.sopVersion}):\n` +
+    specsLine +
+    `${params.proposalId ? `• Linked Draft Proposal: ${params.proposalId}\n` : ''}` +
+    `• Action: Review evidence-cited diff & faithfulness audit in SOPPulse Command Center -> ${params.commandCenterUrl}`;
+
+  if (params.client) {
+    await params.client.addComment(params.issueKey, commentText);
+    return true;
+  }
+
+  try {
+    const forgeApi = await import('@forge/api');
+    const api = forgeApi.default;
+    const { route } = forgeApi;
+
+    const res = await api.asApp().requestJira(route`/rest/api/3/issue/${params.issueKey}/comment`, {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        body: {
+          type: 'doc',
+          version: 1,
+          content: commentText.split('\n').map((line) => ({
+            type: 'paragraph',
+            content: [{ type: 'text', text: line }],
+          })),
+        },
+        properties: [{ key: 'sd.public.comment', value: { internal: true } }],
+      }),
+    });
+
+    if (!res.ok) {
+      console.warn(`[SOPPulse Auto-Drift] Failed posting comment to ${params.issueKey}: HTTP ${res.status}`);
+      return false;
+    }
+    return true;
+  } catch (err) {
+    console.warn(
+      `[SOPPulse Auto-Drift] Error posting drift alert to ${params.issueKey}:`,
+      err instanceof Error ? err.message : String(err)
+    );
+    return false;
+  }
 }

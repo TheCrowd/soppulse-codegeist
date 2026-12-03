@@ -365,7 +365,29 @@ export default function App() {
       </header>
 
       {!dashboard ? (
-        <div className="main-container">Loading SOP Health Dashboard...</div>
+        <main className="main-container" aria-busy="true" aria-label="Loading SOPPulse Dashboard">
+          <section className="kpi-grid">
+            {[1, 2, 3, 4, 5].map((i) => (
+              <div key={i} className="kpi-card">
+                <div className="skeleton-bar" style={{ height: 11, width: '65%', marginBottom: 10 }} />
+                <div className="skeleton-bar" style={{ height: 28, width: '42%', marginBottom: 8 }} />
+                <div className="skeleton-bar" style={{ height: 11, width: '80%' }} />
+              </div>
+            ))}
+          </section>
+          <section className="panel" style={{ padding: 20 }}>
+            <div className="skeleton-bar" style={{ height: 16, width: 260, marginBottom: 16 }} />
+            <div className="sop-matrix-grid">
+              {[1, 2, 3, 4].map((i) => (
+                <div key={i} className="sop-health-card">
+                  <div className="skeleton-bar" style={{ height: 18, width: 110, marginBottom: 10 }} />
+                  <div className="skeleton-bar" style={{ height: 14, width: '90%', marginBottom: 8 }} />
+                  <div className="skeleton-bar" style={{ height: 12, width: '60%' }} />
+                </div>
+              ))}
+            </div>
+          </section>
+        </main>
       ) : dashboard.setupRequired ? (
         <main className="main-container">
           <section className="panel" style={{ padding: 28, maxWidth: 740, margin: '20px auto' }}>
@@ -373,7 +395,7 @@ export default function App() {
               First-Run Workspace Setup
             </span>
             <h2 style={{ margin: '0 0 8px' }}>Connect Your Confluence SOP Space &amp; JSM Project</h2>
-            <p style={{ color: '#44546f', marginBottom: 14 }}>
+            <p style={{ color: 'var(--text-secondary)', marginBottom: 14 }}>
               SOPPulse runs strictly against live Atlassian Cloud data by default (no silent demo
               fallback). We could not locate the configured space/project yet:
             </p>
@@ -408,13 +430,13 @@ export default function App() {
       ) : (
         <main className="main-container">
           {activeScanJob && (
-            <section className="panel" style={{ padding: '14px 18px', borderColor: '#85b8ff', background: '#f5f9ff' }}>
+            <section className="panel" style={{ padding: '14px 18px', borderColor: 'var(--brand-border)', background: 'var(--brand-soft)' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, gap: 10, flexWrap: 'wrap' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <span className="pill pill-brand">Forge Async Pipeline (@forge/events)</span>
                   <strong style={{ fontSize: 13 }}>{activeScanJob.message}</strong>
                 </div>
-                <span style={{ fontSize: 12, fontWeight: 700, color: '#0c66e4' }}>
+                <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--brand-text)' }}>
                   {activeScanJob.progressPercent}%
                 </span>
               </div>
@@ -423,7 +445,7 @@ export default function App() {
                   className="progress-fill"
                   style={{
                     width: `${activeScanJob.progressPercent}%`,
-                    background: activeScanJob.stage === 'FAILED' ? '#ae2e24' : '#0c66e4',
+                    background: activeScanJob.stage === 'FAILED' ? 'var(--danger)' : 'var(--brand)',
                     transition: 'width 0.35s ease',
                   }}
                 />
@@ -480,19 +502,41 @@ export default function App() {
             </div>
             <div
               className="kpi-card"
-              title="Conservative estimate: 1.4h average MTTR saved per recurring field incident once updated SOP eliminates repeat troubleshooting."
+              title="ISO 9001 / 13485 CAPA Effectiveness Verification: compares closed JSM incident recurrence before vs. after SOP revision publication."
             >
-              <div className="kpi-label">Est. Downtime Prevented</div>
-              <div className="kpi-value">{dashboard.metrics.estimatedHoursSaved}h</div>
-              <div className="kpi-sub">Formula: 1.4h avg MTTR × clustered tickets</div>
+              <div className="kpi-label">CAPA Effectiveness (ISO)</div>
+              <div
+                className="kpi-value"
+                style={{
+                  color:
+                    dashboard.metrics.verifiedRecurrenceReductionPct != null &&
+                    dashboard.metrics.verifiedRecurrenceReductionPct > 0
+                      ? 'var(--success)'
+                      : 'var(--brand)',
+                }}
+              >
+                {dashboard.metrics.verifiedRecurrenceReductionPct != null
+                  ? `↓ ${dashboard.metrics.verifiedRecurrenceReductionPct}%`
+                  : dashboard.metrics.publishedHeals > 0
+                    ? 'Monitoring'
+                    : 'Pre-CAPA'}
+              </div>
+              <div className="kpi-sub">
+                {dashboard.metrics.verifiedRecurrenceReductionPct != null
+                  ? `Verified recurrence drop (${dashboard.metrics.verifiedCapaCount ?? 1} CAPA)`
+                  : dashboard.metrics.publishedHeals > 0
+                    ? `Tracking ${dashboard.metrics.publishedHeals} published SOP revision(s)`
+                    : 'Sign off CAPA to track recurrence drop'}
+              </div>
             </div>
           </section>
 
-          {/* Plant SOP Health Coverage Matrix */}
+          {/* Plant SOP Health Coverage & CAPA Effectiveness Matrix */}
           {dashboard.sops && dashboard.sops.length > 0 && (
             <SopHealthMatrix
               sops={dashboard.sops}
               proposals={dashboard.proposals}
+              effectivenessBySopPageId={dashboard.effectivenessBySopPageId}
               selectedProposalId={selectedProposal?.proposalId ?? null}
               onSelectProposal={(id) => {
                 setSelectedProposalId(id);
@@ -521,7 +565,18 @@ export default function App() {
                 ))}
               </div>
               <div className="proposal-list">
-                {filteredProposals.map((p) => (
+                {filteredProposals.length === 0 ? (
+                  <div className="empty-state-box">
+                    <span className="pill pill-success">All Clear</span>
+                    <div style={{ fontWeight: 700, fontSize: 13.5, color: 'var(--text-primary)' }}>
+                      No SOP proposals in &ldquo;{statusFilter === 'ALL' ? 'All' : statusFilter === 'PENDING_REVIEW' ? 'Pending' : 'Published'}&rdquo;
+                    </div>
+                    <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                      Switch filter tabs or click <strong>Run Drift Scan</strong> to evaluate newly closed JSM incidents.
+                    </div>
+                  </div>
+                ) : (
+                  filteredProposals.map((p) => (
                   <div
                     key={p.proposalId}
                     className={`proposal-item ${selectedProposal?.proposalId === p.proposalId ? 'selected' : ''}`}
@@ -546,16 +601,12 @@ export default function App() {
                     <div className="proposal-item-meta">
                       <span>{p.equipmentId}</span>
                       <span>• {p.sourceIncidents.length} JSM tickets</span>
-                      <span style={{ color: '#1f845a', fontWeight: 700 }}>
+                      <span style={{ color: 'var(--success)', fontWeight: 700 }}>
                         • Eval {p.faithfulness.faithfulnessScore}%
                       </span>
                     </div>
                   </div>
-                ))}
-                {filteredProposals.length === 0 && (
-                  <div style={{ padding: 20, color: '#626f86', fontSize: 13 }}>
-                    No SOP revision proposals in this filter.
-                  </div>
+                  ))
                 )}
               </div>
             </aside>

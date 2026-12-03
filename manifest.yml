@@ -42,6 +42,12 @@ modules:
       function: scheduled-scan-handler
       interval: day
 
+  trigger:
+    - key: soppulse-issue-resolved-trigger
+      function: issue-resolved-handler
+      events:
+        - avi:jira:updated:issue
+
   consumer:
     - key: soppulse-queue-consumer
       queue: soppulse-pipeline-queue
@@ -165,6 +171,8 @@ modules:
       handler: index.uiResolver
     - key: scheduled-scan-handler
       handler: index.scheduledScan
+    - key: issue-resolved-handler
+      handler: index.onIssueUpdated
     - key: queue-worker
       handler: index.pipelineConsumer
       timeoutSeconds: 300
