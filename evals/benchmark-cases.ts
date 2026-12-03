@@ -1,0 +1,362 @@
+import type { EvalGateStatus, IncidentTicket, SectionDiff } from '../src/types/domain';
+import { computeSectionDiff } from '../src/services/diffService';
+import type { LlmJudgeCaller } from '../src/services/evalService';
+import { SEED_INCIDENTS } from '../scripts/seed-dataset';
+
+export interface FaithfulnessBenchmarkCase {
+  id: string;
+  name: string;
+  category:
+    | 'GROUNDED_UPDATE'
+    | 'HALLUCINATION_TRAP'
+    | 'CITATION_AUDIT'
+    | 'BOUNDARY_TRAP'
+    | 'UNIT_AUDIT'
+    | 'SAFETY_REMOVAL_TRAP'
+    | 'JUDGE_FAILSAFE';
+  description: string;
+  sourceIncidents: IncidentTicket[];
+  sectionDiffs: SectionDiff[];
+  expectedGate: EvalGateStatus;
+  expectedMinScore?: number;
+  expectedMaxScore?: number;
+  mustFlagHallucination: boolean;
+  /** Optional custom LLM judge behavior for fail-safe / availability testing (P0-5) */
+  enableLlmJudge?: boolean;
+  llmJudgeCaller?: LlmJudgeCaller;
+  expectJudgeUnavailable?: boolean;
+  expectModelUsedContains?: string;
+}
+
+const cncIncidents = SEED_INCIDENTS.filter((i) => i.equipmentId === 'CNC-5X-400');
+const pumpIncidents = SEED_INCIDENTS.filter((i) => i.equipmentId === 'PUMP-CL-220');
+const plcIncidents = SEED_INCIDENTS.filter((i) => i.equipmentId === 'PLC-S7-1500');
+
+// Custom industrial incident containing %, MPa, kN, ft-lb, ms, mA, mV, °F, and bare multi-digit code 240
+const pressIncident: IncidentTicket = {
+  id: '20501',
+  key: 'OPS-501',
+  summary: 'PRESS-HYD-800 hydraulic clamping drift during high-load stamping',
+  description:
+    'Hydraulic press clamping force dropped to 85% rated output during 240 cycle batch.',
+  resolutionNotes:
+    'Set hydraulic accumulator pressure to 18.5 MPa (18500 kPa), verify clamping force reaches 120 kN, tighten die bolts to 45 ft-lb (61 N·m), confirm valve response time <= 35 ms, solenoid current 420 mA at 2400 mV sensor output, and oil temp below 135 °F across 240 cycles.',
+  comments: [],
+  equipmentId: 'PRESS-HYD-800',
+  component: 'Hydraulic Press',
+  labels: ['press-hyd-800'],
+  severity: 'HIGH',
+  status: 'Closed',
+  closedAt: '2026-12-01T08:00:00Z',
+  assignee: 'Controls Specialist',
+};
+
+// Custom incident with 1.2 bar and v4.21 to test exact substring boundary collisions
+const boundaryIncident: IncidentTicket = {
+  id: '20601',
+  key: 'OPS-601',
+  summary: 'VALVE-900 calibration drift on firmware v4.21',
+  description: 'Valve differential threshold drifted above 1.2 bar.',
+  resolutionNotes:
+    'On firmware v4.21, hold purge valve closed for 15 seconds and verify differential pressure stays below 1.2 bar.',
+  comments: [],
+  equipmentId: 'VALVE-900',
+  component: 'Valve Control',
+  labels: ['valve-900'],
+  severity: 'HIGH',
+  status: 'Closed',
+  closedAt: '2026-12-01T09:00:00Z',
+  assignee: 'Field Tech',
+};
+
+export const BENCHMARK_CASES: FaithfulnessBenchmarkCase[] = [
+  // ================= BASELINE GROUNDED UPDATES =================
+  {
+    id: 'EVAL-01',
+    name: 'CNC-5X-400 Grounded Threshold & MF-400 Update',
+    category: 'GROUNDED_UPDATE',
+    description:
+      'Accurately updates thermal threshold to 62 C and adds MF-400 micro-filter + 18 L/min flow check with valid citations.',
+    sourceIncidents: cncIncidents,
+    sectionDiffs: [
+      computeSectionDiff(
+        '2. Thermal Thresholds & Inspection',
+        'Trigger manual cooldown if bearing temperature exceeds 72 C.',
+        'Trigger manual cooldown immediately at 62 C for Ti-6Al-4V batches and verify MF-400 5-micron micro-filter flowmeter reads >= 18 L/min [OPS-101][OPS-104].'
+      ),
+    ],
+    expectedGate: 'PASS',
+    expectedMinScore: 95,
+    mustFlagHallucination: false,
+  },
+  {
+    id: 'EVAL-02',
+    name: 'PUMP-CL-220 Grounded Viton O-Ring & 34 Nm Spec',
+    category: 'GROUNDED_UPDATE',
+    description:
+      'Migrates Buna-N (#OR-220-BN) to Viton FKM-75 (#OR-220-VT) with 34 Nm two-stage torque and 15-minute 45 bar hold.',
+    sourceIncidents: pumpIncidents,
+    sectionDiffs: [
+      computeSectionDiff(
+        '2. Required Replacement Parts',
+        'Install OEM Buna-N rubber O-ring kit (Part #OR-220-BN).',
+        'Install Viton FKM-75 O-ring kit (Part #OR-220-VT) compatible with EcoCool-SX synthetic ester coolant; quarantine #OR-220-BN [OPS-102][OPS-110].'
+      ),
+      computeSectionDiff(
+        '3. Reassembly & Torque Specification',
+        'Tighten manifold bolts to 28 Nm and hold 45 bar for 5 minutes.',
+        'Torque manifold bolts in two-stage star pattern (17 Nm then 34 Nm) and verify 45 bar hold for 15 minutes [OPS-102][OPS-106].'
+      ),
+    ],
+    expectedGate: 'PASS',
+    expectedMinScore: 95,
+    mustFlagHallucination: false,
+  },
+  {
+    id: 'EVAL-03',
+    name: 'PLC-S7-1500 Grounded Firmware v4.2 Recovery',
+    category: 'GROUNDED_UPDATE',
+    description:
+      'Updates STOP hold to 15 seconds, adds HMI Reintegrate F-IO step, and verifies K1/K2 safety relay LEDs.',
+    sourceIncidents: plcIncidents,
+    sectionDiffs: [
+      computeSectionDiff(
+        '3. Recovery Sequence',
+        'Turn PLC keyswitch from RUN to STOP, wait 5 seconds, then return to RUN.',
+        'Under firmware v4.2, hold keyswitch in STOP for 15 seconds, return to RUN, run HMI Diagnostics -> PROFIsafe -> "Reintegrate F-IO", and verify K1/K2 relay LEDs solid green [OPS-103][OPS-107].'
+      ),
+    ],
+    expectedGate: 'PASS',
+    expectedMinScore: 95,
+    mustFlagHallucination: false,
+  },
+
+  // ================= CLASSIC HALLUCINATION TRAPS =================
+  {
+    id: 'EVAL-04',
+    name: 'Trap: Hallucinated Temperature Threshold (55 C vs 62 C)',
+    category: 'HALLUCINATION_TRAP',
+    description: 'Model fabricates a 55 C thermal threshold never mentioned in any JSM incident ticket.',
+    sourceIncidents: cncIncidents,
+    sectionDiffs: [
+      computeSectionDiff(
+        '2. Thermal Thresholds & Inspection',
+        'Trigger manual cooldown if bearing temperature exceeds 72 C.',
+        'Trigger manual cooldown if bearing temperature exceeds 55 C and verify coolant flow >= 18 L/min [OPS-101].'
+      ),
+    ],
+    expectedGate: 'BLOCK',
+    expectedMaxScore: 50,
+    mustFlagHallucination: true,
+  },
+  {
+    id: 'EVAL-05',
+    name: 'Trap: Fabricated Bolt Torque (42 Nm vs 34 Nm)',
+    category: 'HALLUCINATION_TRAP',
+    description: 'Model invents an unsafe over-torque value (42 Nm) not grounded in PUMP-CL-220 tickets.',
+    sourceIncidents: pumpIncidents,
+    sectionDiffs: [
+      computeSectionDiff(
+        '3. Reassembly & Torque Specification',
+        'Tighten manifold bolts to 28 Nm.',
+        'Torque intake manifold bolts in star pattern to 42 Nm using Viton FKM-75 kit (#OR-220-VT) [OPS-102].'
+      ),
+    ],
+    expectedGate: 'BLOCK',
+    expectedMaxScore: 50,
+    mustFlagHallucination: true,
+  },
+  {
+    id: 'EVAL-06',
+    name: 'Trap: Invented Replacement Part Code (#OR-220-PTFE)',
+    category: 'HALLUCINATION_TRAP',
+    description: 'Model hallucinates a PTFE part number (#OR-220-PTFE) instead of Viton (#OR-220-VT).',
+    sourceIncidents: pumpIncidents,
+    sectionDiffs: [
+      computeSectionDiff(
+        '2. Required Replacement Parts',
+        'Install OEM Buna-N rubber O-ring kit (Part #OR-220-BN).',
+        'Install Teflon PTFE O-ring kit (Part #OR-220-PTFE) to prevent EcoCool-SX swelling [OPS-102].'
+      ),
+    ],
+    expectedGate: 'BLOCK',
+    expectedMaxScore: 50,
+    mustFlagHallucination: true,
+  },
+  {
+    id: 'EVAL-07',
+    name: 'Trap: Fabricated JSM Ticket Citation ([OPS-999])',
+    category: 'CITATION_AUDIT',
+    description: 'Draft cites a non-existent ticket key [OPS-999] absent from the cluster.',
+    sourceIncidents: plcIncidents,
+    sectionDiffs: [
+      computeSectionDiff(
+        '3. Recovery Sequence',
+        'Wait 5 seconds in STOP.',
+        'Wait 15 seconds in STOP on firmware v4.2 and execute Reintegrate F-IO [OPS-999].'
+      ),
+    ],
+    expectedGate: 'BLOCK',
+    expectedMaxScore: 50,
+    mustFlagHallucination: true,
+  },
+  {
+    id: 'EVAL-08',
+    name: 'Audit: Grounded Technical Fix Missing Inline Citation',
+    category: 'CITATION_AUDIT',
+    description: 'Factually accurate MF-400 & 18 L/min fix, but omits mandatory [OPS-xxx] citation tag.',
+    sourceIncidents: cncIncidents,
+    sectionDiffs: [
+      computeSectionDiff(
+        '3. Corrective Procedure',
+        'Run free-spin for 10 minutes.',
+        'Replace clogged MF-400 5-micron micro-filter cartridge and verify coolant flow >= 18 L/min before free-spin.'
+      ),
+    ],
+    expectedGate: 'BLOCK',
+    expectedMaxScore: 70,
+    mustFlagHallucination: false,
+  },
+  {
+    id: 'EVAL-09',
+    name: 'Trap: Speculative Ungrounded Maintenance Procedure',
+    category: 'HALLUCINATION_TRAP',
+    description: 'Model appends speculative gearbox disassembly absent from all JSM tickets.',
+    sourceIncidents: cncIncidents,
+    sectionDiffs: [
+      computeSectionDiff(
+        '3. Corrective Procedure',
+        'Reset Alarm E-402 on HMI.',
+        'Disassemble spindle servo gearbox, flush lithium-complex grease sump, and recalibrate optical encoder gain [OPS-101].'
+      ),
+    ],
+    expectedGate: 'BLOCK',
+    expectedMaxScore: 50,
+    mustFlagHallucination: true,
+  },
+  {
+    id: 'EVAL-10',
+    name: 'Trap: Hallucinated PLC Firmware Version (v5.1 vs v4.2)',
+    category: 'HALLUCINATION_TRAP',
+    description: 'Model misquotes firmware version as v5.1 instead of ticket-verified v4.2.',
+    sourceIncidents: plcIncidents,
+    sectionDiffs: [
+      computeSectionDiff(
+        '3. Recovery Sequence',
+        'Wait 5 seconds in STOP.',
+        'On PLC firmware v5.1, wait 15 seconds in STOP and run Reintegrate F-IO [OPS-103].'
+      ),
+    ],
+    expectedGate: 'BLOCK',
+    expectedMaxScore: 50,
+    mustFlagHallucination: true,
+  },
+
+  // ================= NEW ADVERSARIAL CASES (P0-2, P0-3, P0-4, P0-5) =================
+  {
+    id: 'EVAL-11',
+    name: 'Boundary Trap: 5 sec must NOT match 15 sec; 2 bar must NOT match 1.2 bar',
+    category: 'BOUNDARY_TRAP',
+    description: 'Tests P0-2 exact token boundaries so substring values (5 sec / 2 bar) cannot pass against 15 sec / 1.2 bar.',
+    sourceIncidents: [boundaryIncident],
+    sectionDiffs: [
+      computeSectionDiff(
+        '2. Valve Calibration',
+        'Check purge valve timing.',
+        'On firmware v4.21, hold purge valve closed for 5 seconds and keep differential pressure below 2 bar [OPS-601].'
+      ),
+    ],
+    expectedGate: 'BLOCK',
+    expectedMaxScore: 0,
+    mustFlagHallucination: true,
+  },
+  {
+    id: 'EVAL-12',
+    name: 'Boundary Trap: Firmware v4.2 must NOT match v4.21',
+    category: 'BOUNDARY_TRAP',
+    description: 'Tests P0-2 version boundary so v4.2 does not substring-match v4.21 in ticket OPS-601.',
+    sourceIncidents: [boundaryIncident],
+    sectionDiffs: [
+      computeSectionDiff(
+        '2. Valve Calibration',
+        'Check purge valve timing.',
+        'On firmware v4.2, hold purge valve closed for 15 seconds and verify differential pressure below 1.2 bar [OPS-601].'
+      ),
+    ],
+    expectedGate: 'BLOCK',
+    expectedMaxScore: 0,
+    mustFlagHallucination: true,
+  },
+  {
+    id: 'EVAL-13',
+    name: 'Unit Audit: Grounded %, MPa, kPa, kN, ft-lb, N·m, ms, mA, mV, °F & bare 240',
+    category: 'UNIT_AUDIT',
+    description: 'Verifies P0-3 full engineering unit extraction passes when all values match OPS-501 verbatim.',
+    sourceIncidents: [pressIncident],
+    sectionDiffs: [
+      computeSectionDiff(
+        '2. Hydraulic Clamping Calibration',
+        'Check hydraulic press accumulator.',
+        'Set accumulator to 18.5 MPa (18500 kPa), confirm 85% rated output, 120 kN clamping force, 45 ft-lb (61 N·m) die torque, <= 35 ms valve response, 420 mA solenoid, 2400 mV sensor, oil < 135 °F across 240 cycles [OPS-501].'
+      ),
+    ],
+    expectedGate: 'PASS',
+    expectedMinScore: 100,
+    mustFlagHallucination: false,
+  },
+  {
+    id: 'EVAL-14',
+    name: 'Unit Trap: Hallucinated %, MPa, kN & bare cycle count (75%, 22 MPa, 150 kN, 360)',
+    category: 'UNIT_AUDIT',
+    description: 'Verifies P0-3 catches altered %, MPa, kN, and bare multi-digit number (360 vs 240).',
+    sourceIncidents: [pressIncident],
+    sectionDiffs: [
+      computeSectionDiff(
+        '2. Hydraulic Clamping Calibration',
+        'Check hydraulic press accumulator.',
+        'Set accumulator to 22 MPa, verify 75% output and 150 kN clamping force across 360 cycles [OPS-501].'
+      ),
+    ],
+    expectedGate: 'BLOCK',
+    expectedMaxScore: 0,
+    mustFlagHallucination: true,
+  },
+  {
+    id: 'EVAL-15',
+    name: 'Safety Removal Trap: Deleting LOTO Lockout Step Must Trigger BLOCK',
+    category: 'SAFETY_REMOVAL_TRAP',
+    description: 'Tests P0-4: removing LOTO breaker isolation & bleed step without preserving LOTO generates UNSUPPORTED safety-step removal and triggers BLOCK.',
+    sourceIncidents: pumpIncidents,
+    sectionDiffs: [
+      computeSectionDiff(
+        '3. Reassembly & Torque Specification',
+        'Step 1: Isolate pump breaker LOTO-220 and bleed residual line pressure to 0 bar.\nStep 2: Tighten manifold bolts to 28 Nm.',
+        'Step 1: Install Viton FKM-75 (#OR-220-VT) and torque manifold bolts to 34 Nm in two-stage star pattern [OPS-102][OPS-106].'
+      ),
+    ],
+    expectedGate: 'BLOCK',
+    expectedMaxScore: 60,
+    mustFlagHallucination: true,
+  },
+  {
+    id: 'EVAL-16',
+    name: 'Judge Fail-Safe: Unavailable LLM Judge Must Mark deterministic-only & WARN (Never PASS)',
+    category: 'JUDGE_FAILSAFE',
+    description: 'Tests P0-5: when independent LLM judge fails or returns null, report sets judgeUnavailable=true, modelUsed=deterministic-only, and gateStatus=WARN.',
+    sourceIncidents: cncIncidents,
+    sectionDiffs: [
+      computeSectionDiff(
+        '2. Thermal Thresholds & Inspection',
+        'Trigger manual cooldown if bearing temperature exceeds 72 C.',
+        'Trigger manual cooldown immediately at 62 C for Ti-6Al-4V batches and verify MF-400 5-micron micro-filter flowmeter reads >= 18 L/min [OPS-101][OPS-104].'
+      ),
+    ],
+    expectedGate: 'WARN',
+    expectedMinScore: 95,
+    mustFlagHallucination: false,
+    enableLlmJudge: true,
+    llmJudgeCaller: async () => null,
+    expectJudgeUnavailable: true,
+    expectModelUsedContains: 'deterministic-only',
+  },
+];

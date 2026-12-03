@@ -1,0 +1,28 @@
+{
+  "name": "soppulse-codegeist-2026",
+  "version": "1.0.0",
+  "description": "SOPPulse — Manufacturing & Field Ops Incident-to-SOP Self-Healing Agent built on Atlassian Forge, Rovo, and MCP",
+  "private": true,
+  "scripts": {
+    "build": "npm run build:ui",
+    "build:ui": "npm --prefix static/command-center run build",
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test tests/*.test.ts",
+    "eval": "tsx evals/run-eval.ts",
+    "seed:cloud": "tsx scripts/seed-cloud.ts",
+    "reset:cloud": "tsx scripts/reset-cloud.ts",
+    "lint": "forge lint"
+  },
+  "dependencies": {
+    "@forge/api": "^6.1.0",
+    "@forge/events": "^2.0.5",
+    "@forge/kvs": "^1.0.4",
+    "@forge/llm": "^0.4.0",
+    "@forge/resolver": "^1.6.11"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2"
+  }
+}

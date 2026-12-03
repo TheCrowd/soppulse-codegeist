@@ -1,0 +1,202 @@
+app:
+  id: ari:cloud:ecosystem::app/7714c6a8-9cc3-49b9-9c79-46a5d3ccc1b7
+  runtime:
+    name: nodejs22.x
+  compatibility:
+    confluence:
+      required: true
+    jira:
+      required: false
+  rovo:
+    tag: soppulse
+    description: Self-heal Confluence SOPs from closed JSM incidents with faithfulness eval and CAPA sign-off.
+    keywords:
+      - sop-drift
+      - jsm-incident
+      - capa-eval
+
+modules:
+  llm:
+    - key: soppulse-llm
+      model:
+        - claude
+
+  confluence:spacePage:
+    - key: soppulse-command-center
+      resource: main
+      title: SOPPulse Command Center
+      route: soppulse
+      resolver:
+        function: ui-resolver
+
+  jira:issuePanel:
+    - key: soppulse-jsm-drift-panel
+      resource: main
+      title: SOPPulse SOP Drift Check
+      resolver:
+        function: ui-resolver
+      icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+
+  scheduledTrigger:
+    - key: soppulse-scheduled-scan
+      function: scheduled-scan-handler
+      interval: day
+
+  consumer:
+    - key: soppulse-queue-consumer
+      queue: soppulse-pipeline-queue
+      function: queue-worker
+
+  rovo:agent:
+    - key: soppulse-healer-agent
+      name: SOPPulse Healer Agent
+      description: Identifies SOP drift from closed JSM field incidents, drafts
+        evidence-cited Confluence SOP revisions, runs faithfulness evaluations,
+        and publishes supervisor-approved updates.
+      prompt: |
+        You are SOPPulse Healer Agent, an industrial operations reliability specialist embedded inside Atlassian Jira Service Management (JSM) and Confluence.
+        Your mission is to eliminate SOP Rot in manufacturing, energy, and medical equipment field operations by turning closed JSM incident resolutions into accurate, safety-compliant, evidence-grounded Confluence SOP updates.
+        Rules:
+        1. NEVER invent parameter thresholds, part numbers, firmware versions, torque values, or safety procedures not explicitly present in the source JSM tickets.
+        2. Always cite exact JSM incident keys (e.g. [OPS-101]) for every proposed change.
+        3. Always inspect and report the Claim-Level Faithfulness Eval score before recommending publication.
+        4. Never publish an SOP revision without explicit confirmation from the supervisor.
+      conversationStarters:
+        - "Scan recent closed JSM incidents for SOP drift"
+        - "Check faithfulness eval scores for pending SOP revision drafts"
+        - "Draft an SOP update for CNC spindle overheating incidents"
+        - "Publish approved SOP revision draft to Confluence"
+      actions:
+        - scan-incident-drift
+        - generate-sop-draft
+        - evaluate-sop-draft
+        - publish-sop-revision
+
+  rovo:mcp:
+    - key: soppulse-mcp-server
+      name: SOPPulse Industrial SOP MCP
+      tools:
+        - scan-incident-drift
+        - generate-sop-draft
+        - evaluate-sop-draft
+        - publish-sop-revision
+
+  action:
+    - key: scan-incident-drift
+      function: action-scan-drift
+      name: Scan JSM Incidents for SOP Drift
+      actionVerb: GET
+      description: Scans closed Jira Service Management incident tickets, clusters
+        recurring root causes, and matches them against Confluence SOPs to
+        detect outdated or missing procedures.
+      inputs:
+        projectKey:
+          title: JSM Project Key
+          type: string
+          required: false
+          description: Optional JSM project key (e.g. OPS). Defaults to configured project.
+        spaceKey:
+          title: Confluence Space Key
+          type: string
+          required: false
+          description: Optional Confluence space key containing SOP pages (e.g. SOP).
+        lookbackDays:
+          title: Lookback Days
+          type: number
+          required: false
+          description: Number of past days of closed incidents to scan (default 30).
+
+    - key: generate-sop-draft
+      function: action-generate-draft
+      name: Generate SOP Revision Draft
+      actionVerb: CREATE
+      description: Compares a recurring JSM incident cluster against its corresponding
+        Confluence SOP and creates an evidence-cited revision draft with
+        line-level diff and faithfulness evaluation.
+      inputs:
+        clusterId:
+          title: Incident Cluster ID
+          type: string
+          required: true
+          description: Identifier of the recurring incident cluster or a specific JSM
+            issue key (e.g. OPS-104).
+        sopPageId:
+          title: Confluence SOP Page ID
+          type: string
+          required: false
+          description: Optional target Confluence SOP page ID. Auto-matched if omitted.
+
+    - key: evaluate-sop-draft
+      function: action-evaluate-draft
+      name: Evaluate SOP Draft Faithfulness
+      actionVerb: GET
+      description: Runs claim-level faithfulness evaluation on a pending SOP revision
+        draft against source JSM incident tickets to verify groundedness,
+        citation coverage, and hallucination risks.
+      inputs:
+        proposalId:
+          title: Proposal ID
+          type: string
+          required: true
+          description: ID of the SOP revision proposal to evaluate.
+
+    - key: publish-sop-revision
+      function: action-publish-revision
+      name: Publish Approved SOP Revision
+      actionVerb: UPDATE
+      description: Publishes a faithfulness-verified SOP revision draft as a new
+        version in Confluence with an audit changelog linking all source JSM
+        incident keys.
+      inputs:
+        proposalId:
+          title: Proposal ID
+          type: string
+          required: true
+          description: ID of the SOP revision proposal to publish.
+        approvedBy:
+          title: Approving Supervisor
+          type: string
+          required: false
+          description: Name of the operations or QA supervisor signing off on the CAPA
+            revision.
+        capaId:
+          title: CAPA Reference ID
+          type: string
+          required: false
+          description: Optional Corrective and Preventive Action ID (e.g.
+            CAPA-2026-CNC400). Auto-generated if omitted.
+        complianceFramework:
+          title: Compliance Standard
+          type: string
+          required: false
+          description: Target compliance framework (ISO_9001_IATF_16949,
+            ISO_13485_FDA_CAPA, or GENERAL_OPS).
+
+  function:
+    - key: ui-resolver
+      handler: index.uiResolver
+    - key: scheduled-scan-handler
+      handler: index.scheduledScan
+    - key: queue-worker
+      handler: index.pipelineConsumer
+      timeoutSeconds: 300
+    - key: action-scan-drift
+      handler: index.actionScanDrift
+    - key: action-generate-draft
+      handler: index.actionGenerateDraft
+    - key: action-evaluate-draft
+      handler: index.actionEvaluateDraft
+    - key: action-publish-revision
+      handler: index.actionPublishRevision
+
+resources:
+  - key: main
+    path: static/command-center/build
+
+permissions:
+  scopes:
+    - read:jira-work
+    - read:page:confluence
+    - write:page:confluence
+    - read:space:confluence
+    - storage:app
