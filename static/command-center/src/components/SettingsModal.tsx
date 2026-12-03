@@ -83,14 +83,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </label>
 
             <label className="form-field" style={{ gridColumn: '1 / -1' }}>
-              <span>Faithfulness Eval Publish Gate Threshold ({faithfulnessThreshold}%)</span>
+              <span>Faithfulness Eval Publish Gate Threshold ({faithfulnessThreshold}% — min 70% enforced)</span>
               <input
                 type="range"
-                min={50}
+                min={70}
                 max={100}
                 step={5}
-                value={faithfulnessThreshold}
-                onChange={(e) => setFaithfulnessThreshold(Number(e.target.value))}
+                value={Math.max(70, faithfulnessThreshold)}
+                onChange={(e) => setFaithfulnessThreshold(Math.max(70, Number(e.target.value)))}
               />
             </label>
           </div>

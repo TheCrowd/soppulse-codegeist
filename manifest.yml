@@ -142,35 +142,23 @@ modules:
 
     - key: publish-sop-revision
       function: action-publish-revision
-      name: Publish Approved SOP Revision
+      name: Submit SOP Revision for CAPA Sign-off
       actionVerb: UPDATE
-      description: Publishes a faithfulness-verified SOP revision draft as a new
-        version in Confluence with an audit changelog linking all source JSM
-        incident keys.
+      description: Submits a faithfulness-verified (PASS) SOP revision draft into
+        AWAITING_CAPA_SIGN_OFF status and returns the Command Center link for
+        human supervisor electronic CAPA sign-off. Never signs CAPA or publishes
+        autonomously.
       inputs:
         proposalId:
           title: Proposal ID
           type: string
           required: true
-          description: ID of the SOP revision proposal to publish.
-        approvedBy:
-          title: Approving Supervisor
+          description: ID of the SOP revision proposal to submit for human CAPA approval.
+        requestedBy:
+          title: Requesting Engineer or Agent
           type: string
           required: false
-          description: Name of the operations or QA supervisor signing off on the CAPA
-            revision.
-        capaId:
-          title: CAPA Reference ID
-          type: string
-          required: false
-          description: Optional Corrective and Preventive Action ID (e.g.
-            CAPA-2026-CNC400). Auto-generated if omitted.
-        complianceFramework:
-          title: Compliance Standard
-          type: string
-          required: false
-          description: Target compliance framework (ISO_9001_IATF_16949,
-            ISO_13485_FDA_CAPA, or GENERAL_OPS).
+          description: Name or role requesting human supervisor CAPA review.
 
   function:
     - key: ui-resolver
@@ -196,6 +184,8 @@ resources:
 permissions:
   scopes:
     - read:jira-work
+    - write:jira-work
+    - read:jira-user
     - read:page:confluence
     - write:page:confluence
     - read:space:confluence

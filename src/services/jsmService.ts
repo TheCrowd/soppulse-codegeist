@@ -1,4 +1,4 @@
-import type { IncidentComment, IncidentTicket, SeverityLevel } from '../types/domain';
+import type { CapaSignOff, IncidentComment, IncidentTicket, SeverityLevel } from '../types/domain';
 
 /**
  * Recursively extracts plain text from Jira Atlassian Document Format (ADF) JSON or raw string.
@@ -34,7 +34,6 @@ function inferEquipmentId(
 ): string {
   const combined = `${summary} ${description} ${labels.join(' ')}`;
 
-  // 1. Explicit asset / equipment tag (works across Manufacturing, Automotive, MedTech, Energy)
   const assetMatches = combined.match(/\b[A-Z]{2,8}-[A-Z0-9]{1,8}(?:-[A-Z0-9]{1,8})*\b/g) ?? [];
   for (const candidate of assetMatches) {
     const prefix = candidate.split('-')[0].toUpperCase();
@@ -46,12 +45,10 @@ function inferEquipmentId(
     }
   }
 
-  // 2. Non-generic Jira Component
   if (component && !/^field operations|general|support|other$/i.test(component.trim())) {
     return component.trim().toUpperCase().replace(/[^A-Z0-9]+/g, '-');
   }
 
-  // 3. Technical label fallback
   const technicalLabel = labels.find(
     (l) => l.length >= 3 && !/^(sop-drift|bug|incident|urgent|p\d)$/i.test(l)
   );
@@ -87,6 +84,7 @@ interface RawJiraIssue {
       comments?: Array<{
         author?: { displayName?: string };
         body?: unknown;
+        createdAt?: string;
         created?: string;
       }>;
     };
@@ -100,7 +98,7 @@ function normalizeJiraIssue(issue: RawJiraIssue): IncidentTicket {
   const comments: IncidentComment[] = rawComments.map((c) => ({
     author: c.author?.displayName ?? 'Field Engineer',
     body: extractAdfText(c.body),
-    createdAt: c.created ?? new Date().toISOString(),
+    createdAt: c.created ?? c.createdAt ?? new Date().toISOString(),
   }));
 
   const resolutionComment = [...comments]
@@ -138,15 +136,18 @@ async function getSeedIncidents(): Promise<IncidentTicket[]> {
 }
 
 /**
- * Fetches closed JSM incident tickets using the modern Jira Cloud /rest/api/3/search/jql API.
+ * Fetches closed JSM incident tickets using /rest/api/3/search/jql with nextPageToken pagination
+ * (up to maxResultsTotal, default 200).
  * Per P0-6: Throws directly on errors unless demoModeFallback is explicitly enabled (true).
  */
 export async function fetchClosedJsmIncidents(params: {
   projectKey: string;
   lookbackDays: number;
   demoModeFallback?: boolean;
+  maxResultsTotal?: number;
 }): Promise<{ incidents: IncidentTicket[]; source: 'LIVE_ATLASSIAN' | 'DEMO_SANDBOX' }> {
   const allowDemo = params.demoModeFallback === true;
+  const maxResultsTotal = params.maxResultsTotal ?? 200;
 
   try {
     const forgeApi = await import('@forge/api');
@@ -154,16 +155,15 @@ export async function fetchClosedJsmIncidents(params: {
     const { route } = forgeApi;
 
     const jql = `project = "${params.projectKey}" AND statusCategory = Done AND updated >= -${params.lookbackDays}d ORDER BY updated DESC`;
+    const collected: RawJiraIssue[] = [];
+    let nextPageToken: string | undefined;
+    let pagesFetched = 0;
 
-    const response = await api.asApp().requestJira(route`/rest/api/3/search/jql`, {
-      method: 'POST',
-      headers: {
-        Accept: 'application/json',
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
+    while (collected.length < maxResultsTotal && pagesFetched < 6) {
+      pagesFetched++;
+      const bodyPayload: Record<string, unknown> = {
         jql,
-        maxResults: 50,
+        maxResults: Math.min(50, maxResultsTotal - collected.length),
         fields: [
           'summary',
           'description',
@@ -176,15 +176,35 @@ export async function fetchClosedJsmIncidents(params: {
           'updated',
           'comment',
         ],
-      }),
-    });
+      };
+      if (nextPageToken) {
+        bodyPayload.nextPageToken = nextPageToken;
+      }
 
-    if (!response.ok) {
-      throw new Error(`Jira JQL search failed: ${response.status}`);
+      const response = await api.asApp().requestJira(route`/rest/api/3/search/jql`, {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(bodyPayload),
+      });
+
+      if (!response.ok) {
+        throw new Error(`Jira JQL search failed: ${response.status}`);
+      }
+
+      const data = (await response.json()) as {
+        issues?: RawJiraIssue[];
+        nextPageToken?: string;
+        isLast?: boolean;
+      };
+      collected.push(...(data.issues ?? []));
+      if (data.isLast || !data.nextPageToken) break;
+      nextPageToken = data.nextPageToken;
     }
 
-    const data = (await response.json()) as { issues?: RawJiraIssue[] };
-    const incidents = (data.issues ?? []).map(normalizeJiraIssue);
+    const incidents = collected.map(normalizeJiraIssue);
 
     if (incidents.length > 0) {
       return { incidents, source: 'LIVE_ATLASSIAN' };
@@ -203,7 +223,6 @@ export async function fetchClosedJsmIncidents(params: {
 
 /**
  * Fetches a single JSM incident by key (used by the JSM Issue Panel & Rovo single-ticket actions).
- * Per P0-6: Throws directly on errors unless demoModeFallback is explicitly enabled (true).
  */
 export async function fetchIncidentByKey(
   issueKey: string,
@@ -236,4 +255,170 @@ export async function fetchIncidentByKey(
     }
     throw err;
   }
+}
+
+/**
+ * P1-7: Resolves the authenticated Atlassian user's identity via `api.asUser()` so CAPA sign-off
+ * records the verified Atlassian accountId and displayName rather than trusting spoofable free text.
+ */
+export async function getAuthenticatedAtlassianUser(): Promise<{
+  accountId: string;
+  displayName: string;
+} | null> {
+  try {
+    const forgeApi = await import('@forge/api');
+    const api = forgeApi.default;
+    const { route } = forgeApi;
+
+    const res = await api.asUser().requestJira(route`/rest/api/3/myself`, {
+      headers: { Accept: 'application/json' },
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { accountId?: string; displayName?: string };
+    if (data.accountId && data.displayName) {
+      return { accountId: data.accountId, displayName: data.displayName };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * RBAC check for `updateConfig`: verifies the calling user has Jira/Project Administrator
+ * permission via `api.asUser().requestJira('/rest/api/3/mypermissions')`. Fails closed.
+ */
+export async function verifyUserCanAdministerConfig(
+  projectKey?: string
+): Promise<{ allowed: boolean; reason?: string }> {
+  try {
+    const forgeApi = await import('@forge/api');
+    const api = forgeApi.default;
+    const { route } = forgeApi;
+
+    const reqRoute = projectKey
+      ? route`/rest/api/3/mypermissions?projectKey=${projectKey}&permissions=ADMINISTER,ADMINISTER_PROJECTS`
+      : route`/rest/api/3/mypermissions?permissions=ADMINISTER,ADMINISTER_PROJECTS`;
+
+    const res = await api.asUser().requestJira(reqRoute, {
+      headers: { Accept: 'application/json' },
+    });
+    if (!res.ok) {
+      return { allowed: false, reason: `Permission check failed with HTTP ${res.status}` };
+    }
+    const data = (await res.json()) as {
+      permissions?: {
+        ADMINISTER?: { havePermission?: boolean };
+        ADMINISTER_PROJECTS?: { havePermission?: boolean };
+      };
+    };
+    const isAdmin = Boolean(
+      data.permissions?.ADMINISTER?.havePermission ||
+        data.permissions?.ADMINISTER_PROJECTS?.havePermission
+    );
+    return isAdmin
+      ? { allowed: true }
+      : { allowed: false, reason: 'Requires Jira Administrator or Project Administrator permission' };
+  } catch (err) {
+    return {
+      allowed: false,
+      reason: `Unable to verify administrator permission (${err instanceof Error ? err.message : String(err)})`,
+    };
+  }
+}
+
+export interface JsmCommentClient {
+  addComment: (issueKey: string, commentText: string) => Promise<void>;
+}
+
+/**
+ * Bidirectional CAPA Traceability (JSM Reverse Write-Back, requires `write:jira-work`):
+ * Posts a structured audit comment onto each source JSM incident ticket once a controlled
+ * CAPA SOP update is published to Confluence (bounded concurrency = 3).
+ */
+export async function postCapaClosureCommentsToJsm(params: {
+  incidentKeys: string[];
+  capaSignOff: CapaSignOff;
+  sopTitle: string;
+  sopNewVersion: number;
+  sopWebUrl?: string;
+  faithfulnessScore: number;
+  demoModeFallback?: boolean;
+  useAsUser?: boolean;
+  client?: JsmCommentClient;
+}): Promise<{ postedCount: number; failedKeys: string[] }> {
+  const uniqueKeys = Array.from(new Set(params.incidentKeys));
+  if (uniqueKeys.length === 0) return { postedCount: 0, failedKeys: [] };
+
+  const commentText =
+    `[SOPPulse Controlled CAPA Update] This incident drove a verified SOP revision:\n` +
+    `• SOP: ${params.sopTitle} (published v${params.sopNewVersion})${params.sopWebUrl ? ` — ${params.sopWebUrl}` : ''}\n` +
+    `• CAPA ID: ${params.capaSignOff.capaId} (${params.capaSignOff.framework})\n` +
+    `• Faithfulness Eval: ${params.faithfulnessScore}% Grounded\n` +
+    `• Signed by: ${params.capaSignOff.approverName} (${params.capaSignOff.approverRole}) [accountId: ${params.capaSignOff.approverAccountId}]\n` +
+    `• Timestamp: ${params.capaSignOff.signedAt}`;
+
+  // Skip real HTTP posts for synthetic demo keys when explicitly in demo mode and no mock client is supplied
+  if (params.demoModeFallback === true && !params.client && uniqueKeys.every((k) => k.startsWith('OPS-'))) {
+    return { postedCount: uniqueKeys.length, failedKeys: [] };
+  }
+
+  let postedCount = 0;
+  const failedKeys: string[] = [];
+  const concurrency = 3;
+  let cursor = 0;
+
+  const postOne = async (issueKey: string) => {
+    try {
+      if (params.client) {
+        await params.client.addComment(issueKey, commentText);
+        postedCount++;
+        return;
+      }
+
+      const forgeApi = await import('@forge/api');
+      const api = forgeApi.default;
+      const { route } = forgeApi;
+      const caller = params.useAsUser !== false ? api.asUser() : api.asApp();
+
+      const res = await caller.requestJira(route`/rest/api/3/issue/${issueKey}/comment`, {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          body: {
+            type: 'doc',
+            version: 1,
+            content: commentText.split('\n').map((line) => ({
+              type: 'paragraph',
+              content: [{ type: 'text', text: line }],
+            })),
+          },
+        }),
+      });
+
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      postedCount++;
+    } catch (err) {
+      console.warn(
+        `[SOPPulse JSM Backlink] Failed posting CAPA comment to ${issueKey}:`,
+        err instanceof Error ? err.message : String(err)
+      );
+      failedKeys.push(issueKey);
+    }
+  };
+
+  const workers = Array.from({ length: Math.min(concurrency, uniqueKeys.length) }, async () => {
+    while (cursor < uniqueKeys.length) {
+      const idx = cursor++;
+      await postOne(uniqueKeys[idx]);
+    }
+  });
+  await Promise.all(workers);
+
+  return { postedCount, failedKeys };
 }

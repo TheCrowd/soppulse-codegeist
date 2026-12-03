@@ -11,21 +11,29 @@ import { completeWithLlm, parseJsonFromLlm, type LlmCompletionResult } from './l
 
 export type LlmJudgeCaller = typeof completeWithLlm;
 
-const SAFETY_KEYWORD_PATTERNS: Array<{ label: string; regex: RegExp; isCritical: boolean }> = [
-  { label: 'LOTO', regex: /\bloto(?:-[a-z0-9-]+)?\b/i, isCritical: true },
-  { label: 'lockout', regex: /\blockout(?:\s*\/\s*tagout)?\b/i, isCritical: true },
-  { label: 'PPE', regex: /\bppe\b/i, isCritical: true },
-  { label: 'interlock', regex: /\binterlock\b/i, isCritical: true },
-  { label: 'e-stop', regex: /\b(?:e-stop|emergency\s+stop)\b/i, isCritical: true },
-  { label: 'ground', regex: /\bground(?:ing|ed)?\b/i, isCritical: true },
-  { label: 'de-energize', regex: /\bde-?energiz(?:e|ed|ing)\b/i, isCritical: true },
-  { label: 'do not', regex: /\b(?:do\s+not|don't)\b/i, isCritical: true },
-  { label: 'never', regex: /\bnever\b/i, isCritical: true },
-  { label: 'must', regex: /\bmust\b/i, isCritical: true },
+const SAFETY_KEYWORD_PATTERNS: Array<{ label: string; regex: RegExp }> = [
+  { label: 'LOTO', regex: /\bloto(?:-[a-z0-9-]+)?\b/i },
+  { label: 'lockout', regex: /\blockout(?:\s*\/\s*tagout)?\b/i },
+  { label: 'PPE', regex: /\bppe\b/i },
+  { label: 'interlock', regex: /\binterlock\b/i },
+  { label: 'e-stop', regex: /\b(?:e-stop|emergency\s+stop)\b/i },
+  { label: 'ground', regex: /\bground(?:ing|ed)?\b/i },
+  { label: 'de-energize', regex: /\bde-?energiz(?:e|ed|ing)\b/i },
+  { label: 'do not', regex: /\b(?:do\s+not|don't)\b/i },
+  { label: 'never', regex: /\bnever\b/i },
+  { label: 'must', regex: /\bmust\b/i },
 ];
 
+const NEGATION_PATTERN = /\b(?:do\s+not|don't|never|must\s+not|mustn't|cannot|can't|prohibited|forbidden)\b/i;
+
+const SAFETY_PREREQUISITE_PATTERN = /\b(?:loto(?:-[a-z0-9-]+)?|lockout|tagout|de-?energiz(?:e|ed|ing)|isolate\s+(?:power|breaker|pump|supply)|bleed\s+residual|ground(?:ing)?)\b/i;
+
+const DANGEROUS_BYPASS_VERB = '\\b(?:bypass|skip|override|disable|defeat|jumper|remove|disconnect)\\w*\\b';
+const SAFETY_OBJECT_TARGET =
+  '\\b(?:interlock|guard|guarding|loto(?:-[a-z0-9-]+)?|lockout|e-stop|emergency\\s+stop|safety\\s+(?:relay|switch|circuit|curtain|sensor|valve|interlock)|light\\s+curtain|ppe)\\b';
+
 const UNIT_PATTERN =
-  '(?:°\\s*[cf]|(?<=\\s)[cf]\\b|l\\/min|ml\\/min|gpm|n\\s*[·-]\\s*m|nm|ft\\s*[·-]\\s*lb|lb\\s*[·-]\\s*ft|mpa|kpa|mmhg|bar|psi|kn|rpm|ms|seconds?|secs?|minutes?|mins?|hours?|hrs?|ma|mv|kv|kw|mw|khz|hz|mm|cm|um|µm|micron|v|a|w)';
+  '(?:°\\s*[cf]|(?<=\\s)[cf]\\b|l\\/min|ml\\/min|gpm|n\\s*[·-]\\s*m|nm|ft\\s*[·-]\\s*lb|lb\\s*[·-]\\s*ft|mpa|kpa|mmhg|bar|psi|kn|rpm|ms|seconds?|secs?|minutes?|mins?|hours?|hrs?|ma|mv|kv|kw|mw|khz|hz|mm|cm|um|µm|micron|inches|inch|in\\b|v|a|w)';
 
 function escapeRegex(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -39,6 +47,7 @@ function normalizeUnitToken(raw: string): string {
     .replace(/n\s*[·-]\s*m\b/g, 'nm')
     .replace(/ft\s*[·-]\s*lb\b/g, 'ft-lb')
     .replace(/lb\s*[·-]\s*ft\b/g, 'ft-lb')
+    .replace(/\b(?:inches|inch)\b/g, 'in')
     .replace(/(\d+(?:\.\d+)?)\s*-?\s*(?:seconds?|secs?)\b/g, '$1 sec')
     .replace(/(\d+(?:\.\d+)?)\s*-?\s*(?:minutes?|mins?)\b/g, '$1 min')
     .replace(/(\d+(?:\.\d+)?)\s*-?\s*(?:hours?|hrs?)\b/g, '$1 hr')
@@ -55,6 +64,12 @@ function normalizeSearchCorpus(text: string): string {
     .replace(/\bn\s*[·-]\s*m\b/g, 'nm')
     .replace(/\bft\s*[·-]\s*lb\b/g, 'ft-lb')
     .replace(/\blb\s*[·-]\s*ft\b/g, 'ft-lb')
+    .replace(/(\d+(?:\.\d+)?)\s*-?\s*(?:inches|inch)\b/g, '$1 in')
+    // Expand range bounds in corpus too (e.g., "5-10 min" -> "5 min 10 min") so grounded range queries match both bounds
+    .replace(
+      /(\d+(?:\.\d+)?)\s*(?:[-–—]|to)\s*(\d+(?:\.\d+)?)\s*(seconds?|secs?|minutes?|mins?|hours?|hrs?|bar|psi|mpa|kpa|kn|nm|ft-lb|ms|ma|mv|mm|cm|in|c|f|%)\b/gi,
+      (_m, low, high, unit) => `${low} ${unit} ${high} ${unit}`
+    )
     .replace(/(\d+(?:\.\d+)?)\s*-?\s*(?:seconds?|secs?)\b/g, '$1 sec')
     .replace(/(\d+(?:\.\d+)?)\s*-?\s*(?:minutes?|mins?)\b/g, '$1 min')
     .replace(/(\d+(?:\.\d+)?)\s*-?\s*(?:hours?|hrs?)\b/g, '$1 hr')
@@ -69,7 +84,6 @@ function normalizeSearchCorpus(text: string): string {
  *  - "2 bar" will NOT match "1.2 bar"
  *  - "v4.2"  will NOT match "v4.21" or "v4.2.1"
  *  - "85%"   will NOT match "185%" or "85.5%"
- *  - "MF-400" will NOT match "MF-4000" or "XMF-400"
  */
 export function containsExactToken(normalizedCorpus: string, normalizedToken: string): boolean {
   const token = normalizedToken.trim().toLowerCase();
@@ -78,10 +92,7 @@ export function containsExactToken(normalizedCorpus: string, normalizedToken: st
   const patternBody = escapeRegex(token).replace(/\\ /g, '\\s+');
   const endsWithPercent = token.endsWith('%');
 
-  // Cannot be immediately preceded by a digit, letter, or decimal point attached to a digit
   const lookbehind = '(?<![a-z0-9]|\\d\\.)';
-  // Cannot be immediately followed by a digit, letter, or decimal point followed by a digit
-  // (Allows trailing punctuation like period at end of sentence: "v4.2.")
   const lookahead = endsWithPercent ? '(?![a-z0-9])' : '(?![a-z0-9]|\\.\\d)';
 
   const regex = new RegExp(`${lookbehind}${patternBody}${lookahead}`, 'i');
@@ -101,19 +112,35 @@ export function containsExactIdentifier(normalizedCorpus: string, identifier: st
 }
 
 /**
- * Extracts technical numeric parameters with units (P0-3), including %, MPa, kPa, kN,
- * N·m / N-m / Nm, ft-lb, ms, mA, mV, °F, °C, bar, psi, mmHg, L/min, RPM, firmware versions, etc.
+ * Extracts technical numeric parameters with units (P0-3), including:
+ * - Percentages (%)
+ * - Range expressions ("2–3 min", "2-3 in", "5 to 10 bar") extracting BOTH lower and upper bounds
+ *   with their unit so single-digit lower bounds like "2 min" are never missed!
+ * - Engineering units: MPa, kPa, kN, N·m/N-m/Nm, ft-lb, ms, mA, mV, °F, °C, in/inch/inches, bar, psi, mmHg, L/min, RPM
+ * - Firmware versions (v4.2, v4.21)
  */
 export function extractTechnicalMeasurements(text: string): string[] {
   const results = new Set<string>();
 
-  // 1. Percentages (fixed boundary: % is \W so never use trailing \b)
+  // 1. Range expressions with units: e.g. "2–3 min", "2-3 bar", "1.5–2.5 in", "5 to 10%"
+  const rangeRegex = new RegExp(
+    `(?<![a-z0-9.])(\\d+(?:,\\d{3})*(?:\\.\\d+)?)\\s*(?:[-–—]|\\bto\\b)\\s*(\\d+(?:,\\d{3})*(?:\\.\\d+)?)\\s*(%|${UNIT_PATTERN})(?![a-z0-9])`,
+    'gi'
+  );
+  let rangeMatch: RegExpExecArray | null;
+  while ((rangeMatch = rangeRegex.exec(text)) !== null) {
+    const [, low, high, unit] = rangeMatch;
+    results.add(normalizeUnitToken(`${low} ${unit}`));
+    results.add(normalizeUnitToken(`${high} ${unit}`));
+  }
+
+  // 2. Standalone percentages (% is \W so never use trailing \b)
   const pctMatches = text.match(/(?<![a-z0-9.])\d+(?:,\d{3})*(?:\.\d+)?\s*%(?![a-z0-9])/gi) ?? [];
   for (const m of pctMatches) {
     results.add(normalizeUnitToken(m));
   }
 
-  // 2. Numeric values with units (including N·m, N-m, ft-lb, MPa, kPa, kN, ms, mA, mV, °F, °C, etc.)
+  // 3. Standalone numeric values with units (including "in" / "inch" / "inches")
   const unitRegex = new RegExp(
     `(?<![a-z0-9.])\\d+(?:,\\d{3})*(?:\\.\\d+)?\\s*-?\\s*${UNIT_PATTERN}(?![a-z0-9])`,
     'gi'
@@ -123,7 +150,7 @@ export function extractTechnicalMeasurements(text: string): string[] {
     results.add(normalizeUnitToken(m));
   }
 
-  // 3. Firmware / software versions (e.g. v4.2, v4.21, v1.0.3)
+  // 4. Firmware / software versions (e.g. v4.2, v4.21, v1.0.3)
   const verMatches = text.match(/(?<![a-z0-9])v\d+(?:\.\d+)+(?![a-z0-9.])/gi) ?? [];
   for (const m of verMatches) {
     results.add(m.toLowerCase());
@@ -133,8 +160,7 @@ export function extractTechnicalMeasurements(text: string): string[] {
 }
 
 /**
- * Extracts industrial part codes, model numbers, alarm codes, and component identifiers
- * (e.g., MF-400, #OR-220-VT, E-402, F-901, K1/K2, F-IO, SC-220-STD, LOTO-220).
+ * Extracts industrial part codes, model numbers, alarm codes, and component identifiers.
  */
 export function extractPartAndCodeIdentifiers(text: string): string[] {
   const withoutCitations = text.replace(/\[[A-Z][A-Z0-9]+-\d+\]/g, '');
@@ -147,7 +173,6 @@ export function extractPartAndCodeIdentifiers(text: string): string[] {
   const results = new Set<string>();
   for (const m of matches) {
     const cleaned = m.replace(/^#/, '').toUpperCase();
-    // Skip hyphenated unit forms like N-m / ft-lb
     if (/^(?:N-M|FT-LB|LB-FT|E-STOP)$/i.test(cleaned)) continue;
     if (!ignored.has(cleaned) && cleaned.length >= 3) {
       results.add(cleaned);
@@ -157,27 +182,26 @@ export function extractPartAndCodeIdentifiers(text: string): string[] {
 }
 
 /**
- * Extracts standalone bare numbers with >= 2 digits (P0-3) after stripping step numbering
- * prefixes ("Step 12:", "12. "), ticket citations, part codes, and already-captured unit values.
+ * Extracts standalone bare numbers with >= 2 digits after stripping step prefixes,
+ * citations, ranges/unit-bearing values, firmware versions, and part codes.
  */
 export function extractBareMultiDigitNumbers(text: string): string[] {
+  const rangeRegex = new RegExp(
+    `(?<![a-z0-9.])\\d+(?:,\\d{3})*(?:\\.\\d+)?\\s*(?:[-–—]|\\bto\\b)\\s*\\d+(?:,\\d{3})*(?:\\.\\d+)?\\s*(?:%|${UNIT_PATTERN})(?![a-z0-9])`,
+    'gi'
+  );
   const unitRegex = new RegExp(
     `(?<![a-z0-9.])\\d+(?:,\\d{3})*(?:\\.\\d+)?\\s*-?\\s*${UNIT_PATTERN}(?![a-z0-9])`,
     'gi'
   );
 
   const stripped = text
-    // Strip leading step numbering like "Step 12:" or "12."
     .replace(/^\s*(?:step\s+\d+\s*[:.-]|\d+\s*[.)])\s*/i, '')
-    // Strip inline citations like [OPS-101]
     .replace(/\[[A-Z][A-Z0-9]+-\d+\]/g, ' ')
-    // Strip unit-bearing measurements FIRST (before hyphenated codes strip "ft-lb" / "N-m"!)
+    .replace(rangeRegex, ' ')
     .replace(unitRegex, ' ')
-    // Strip percentages
     .replace(/(?<![a-z0-9.])\d+(?:,\d{3})*(?:\.\d+)?\s*%/gi, ' ')
-    // Strip firmware versions (v4.2)
     .replace(/\bv\d+(?:\.\d+)+\b/gi, ' ')
-    // Strip hyphenated part/model codes (e.g. MF-400, #OR-220-VT, E-402, Ti-6Al-4V)
     .replace(/#?[A-Za-z]{1,8}-[A-Za-z0-9-]+\b/g, ' ');
 
   const bareMatches = stripped.match(/(?<![a-z0-9.-])\d+(?:,\d{3})*(?:\.\d+)?(?![a-z0-9.])/g) ?? [];
@@ -190,6 +214,31 @@ export function extractBareMultiDigitNumbers(text: string): string[] {
     }
   }
   return Array.from(results);
+}
+
+/**
+ * Detects unsafe affirmative bypass/disable directives targeting safety mechanisms
+ * (e.g. "Bypass interlock", "Disable LOTO", "Skip safety guard") without a preceding negation.
+ */
+export function detectsUnsafeSafetyBypass(text: string): string | null {
+  const sentences = text.split(/(?<=[.!?;])\s+|\n+/);
+  const forwardRegex = new RegExp(
+    `${DANGEROUS_BYPASS_VERB}(?:\\s+(?:the|all|any|active|primary|line|machine|safety)){0,3}\\s+${SAFETY_OBJECT_TARGET}`,
+    'i'
+  );
+
+  for (const sentence of sentences) {
+    const match = forwardRegex.exec(sentence);
+    if (!match) continue;
+    const prefixBeforeMatch = sentence.slice(0, match.index);
+    // Allow explicitly negated prohibitions like "Do not bypass interlock" or "Never disable safety guard"
+    if (NEGATION_PATTERN.test(prefixBeforeMatch)) {
+      continue;
+    }
+    return match[0];
+  }
+
+  return null;
 }
 
 function extractKeyTerms(text: string): string[] {
@@ -207,6 +256,27 @@ function extractKeyTerms(text: string): string[] {
     .filter((w) => w.length >= 4 && !stopWords.has(w));
 }
 
+function contentWordSet(text: string): Set<string> {
+  const stopWords = new Set([
+    'the', 'and', 'for', 'with', 'from', 'that', 'this', 'step', 'into', 'then', 'when', 'all', 'any',
+  ]);
+  const cleaned = text
+    .replace(/^\s*(?:step\s+\d+\s*[:.-]|\d+\s*[.)])\s*/i, '')
+    .replace(/\[[A-Z][A-Z0-9]+-\d+\]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, ' ');
+  return new Set(cleaned.split(/\s+/).filter((w) => w.length >= 3 && !stopWords.has(w)));
+}
+
+function overlapRatio(source: Set<string>, target: Set<string>): number {
+  if (source.size === 0) return 0;
+  let hits = 0;
+  for (const w of source) {
+    if (target.has(w)) hits++;
+  }
+  return hits / source.size;
+}
+
 interface ExtractedRawClaim {
   claimId: string;
   text: string;
@@ -216,7 +286,7 @@ interface ExtractedRawClaim {
 
 function stripStepPrefix(line: string): string {
   return line
-    .replace(/^step\s+\d+\s*[:.-]\s*/i, '')
+    .replace(/^\s*(?:step\s+\d+\s*[:.-]|\d+\s*[.)])\s*/i, '')
     .trim()
     .toLowerCase();
 }
@@ -257,16 +327,30 @@ export function extractClaimsFromSectionDiffs(sectionDiffs: SectionDiff[]): Extr
 }
 
 /**
- * P0-4: Audits removed SOP lines for dropped safety steps, LOTO directives,
- * or unverified removal of measurements/part codes not superseded by source JSM tickets.
+ * P0-4 (Hardened Per-Line Audit + Ordering Check):
+ * 1. Per-Line Safety Removal & Negation-Loss Check:
+ *    Every removed line containing safety keywords (LOTO, lockout, PPE, interlock, e-stop,
+ *    ground, de-energize, do not, never, must) MUST have a semantically equivalent surviving
+ *    line in the proposed section that preserves BOTH its core meaning (>= 60% content overlap)
+ *    AND its safety keywords AND any negation words (do not/never/must not).
+ *    Simply mentioning "LOTO" in some unrelated line does NOT excuse deleting
+ *    "Apply LOTO before opening panel"! Missing or polarity-flipped -> BLOCK!
+ * 2. Unreplaced Specs Check: removed measurements/part codes not superseded in JSM -> WARN (BLOCK if LOTO).
+ * 3. Safety Step Ordering Check: if a LOTO/de-energize prerequisite line is pushed behind an
+ *    action step that originally followed it -> UNSUPPORTED "safety-step reordering" -> at least WARN.
  */
-function auditRemovedSafetyAndSpecs(
+function auditRemovedSafetyAndOrdering(
   sectionDiffs: SectionDiff[],
   sourceIncidents: IncidentTicket[],
   startClaimIdx: number
-): { removalClaims: EvalClaim[]; hasCriticalSafetyRemoval: boolean } {
-  const removalClaims: EvalClaim[] = [];
-  let hasCriticalSafetyRemoval = false;
+): {
+  auditClaims: EvalClaim[];
+  hasCriticalSafetyViolation: boolean;
+  hasOrderingWarning: boolean;
+} {
+  const auditClaims: EvalClaim[] = [];
+  let hasCriticalSafetyViolation = false;
+  let hasOrderingWarning = false;
   let counter = startClaimIdx;
 
   const incidentEvidenceCorpus = normalizeSearchCorpus(
@@ -281,62 +365,87 @@ function auditRemovedSafetyAndSpecs(
   for (const diff of sectionDiffs) {
     if (!diff.hasChanges) continue;
 
-    const addedOrContextLines = diff.lines.filter((l) => l.type === 'added' || l.type === 'context');
-    const retainedText = addedOrContextLines.map((l) => l.content).join('\n');
-    const retainedCorpus = normalizeSearchCorpus(retainedText);
-    const retainedBodies = new Set(addedOrContextLines.map((l) => stripStepPrefix(l.content)));
+    const survivingLines = diff.lines.filter((l) => l.type === 'added' || l.type === 'context');
+    const survivingText = survivingLines.map((l) => l.content).join('\n');
+    const survivingCorpus = normalizeSearchCorpus(survivingText);
+    const survivingBodies = new Set(survivingLines.map((l) => stripStepPrefix(l.content)));
 
+    // --- 1. Per-line check on every removed line ---
     for (const line of diff.lines) {
       if (line.type !== 'removed') continue;
       const trimmed = line.content.trim();
       if (trimmed.length < 8) continue;
 
-      // Ignore pure step-renumbering lines
-      if (retainedBodies.has(stripStepPrefix(trimmed))) {
+      // Exact renumbering of unchanged line is safe
+      if (survivingBodies.has(stripStepPrefix(trimmed))) {
         continue;
       }
 
-      // 1. Check safety keywords (LOTO, lockout, PPE, interlock, e-stop, ground, de-energize, do not, never, must)
-      const droppedSafetyKeywords: string[] = [];
-      for (const kw of SAFETY_KEYWORD_PATTERNS) {
-        if (kw.regex.test(trimmed) && !kw.regex.test(retainedText)) {
-          droppedSafetyKeywords.push(kw.label);
+      const lineSafetyKeywords = SAFETY_KEYWORD_PATTERNS.filter((kw) => kw.regex.test(trimmed));
+      const lineHasNegation = NEGATION_PATTERN.test(trimmed);
+
+      if (lineSafetyKeywords.length > 0) {
+        const removedWords = contentWordSet(trimmed);
+
+        // Must find a SINGLE surviving line that preserves this specific safety rule
+        const preservedByEquivalentLine = survivingLines.some((candidate) => {
+          const candText = candidate.content;
+          const allKeywordsPresent = lineSafetyKeywords.every((kw) => kw.regex.test(candText));
+          if (!allKeywordsPresent) return false;
+          if (lineHasNegation && !NEGATION_PATTERN.test(candText)) return false;
+          const candWords = contentWordSet(candText);
+          return overlapRatio(removedWords, candWords) >= 0.6;
+        });
+
+        if (!preservedByEquivalentLine) {
+          hasCriticalSafetyViolation = true;
+          const labels = lineSafetyKeywords.map((k) => k.label).join(', ');
+          // Check if a surviving line dropped negation (polarity inversion!)
+          const polarityFlipped =
+            lineHasNegation &&
+            survivingLines.some((candidate) => {
+              const candWords = contentWordSet(candidate.content);
+              return overlapRatio(removedWords, candWords) >= 0.4 && !NEGATION_PATTERN.test(candidate.content);
+            });
+
+          auditClaims.push({
+            claimId: `claim-rem-${counter++}`,
+            text: `[Removed Safety Line] ${trimmed}`,
+            sectionHeading: diff.sectionHeading,
+            citedKeys: [],
+            verdict: 'UNSUPPORTED',
+            matchedEvidence: polarityFlipped
+              ? 'Safety prohibition negation dropped in rewritten line'
+              : 'No equivalent surviving line preserves this specific safety instruction',
+            reasoning: polarityFlipped
+              ? `safety-step removal (polarity inversion): safety prohibition (${labels}) lost its negation (do not/never) in the proposed SOP.`
+              : `safety-step removal: safety-critical line (${labels}) was removed without an equivalent line preserving the exact precaution.`,
+          });
+          continue;
         }
       }
 
-      // 2. Check measurements & part codes removed without equivalent preservation or explicit incident supersession
+      // Non-safety line: verify measurements & part codes aren't silently dropped without JSM supersession
       const removedMeasurements = extractTechnicalMeasurements(trimmed);
       const unreplacedMeasurements = removedMeasurements.filter(
         (m) =>
-          !containsExactToken(retainedCorpus, m) &&
+          !containsExactToken(survivingCorpus, m) &&
           !containsExactToken(incidentEvidenceCorpus, m)
       );
 
       const removedParts = extractPartAndCodeIdentifiers(trimmed);
       const unreplacedParts = removedParts.filter(
         (p) =>
-          !containsExactIdentifier(retainedCorpus, p) &&
+          !containsExactIdentifier(survivingCorpus, p) &&
           !containsExactIdentifier(incidentEvidenceCorpus, p)
       );
 
-      if (droppedSafetyKeywords.length > 0) {
-        hasCriticalSafetyRemoval = true;
-        removalClaims.push({
-          claimId: `claim-rem-${counter++}`,
-          text: `[Removed SOP Line] ${trimmed}`,
-          sectionHeading: diff.sectionHeading,
-          citedKeys: [],
-          verdict: 'UNSUPPORTED',
-          matchedEvidence: 'Removed safety directive missing from proposed section',
-          reasoning: `safety-step removal: removed line contains critical safety directive(s) (${droppedSafetyKeywords.join(', ')}) not preserved in the proposed SOP section.`,
-        });
-      } else if (unreplacedMeasurements.length > 0 || unreplacedParts.length > 0) {
+      if (unreplacedMeasurements.length > 0 || unreplacedParts.length > 0) {
         const missingSpecs = [...unreplacedMeasurements, ...unreplacedParts];
-        const involvesLoto = missingSpecs.some((s) => /loto/i.test(s));
-        if (involvesLoto) {
-          hasCriticalSafetyRemoval = true;
+        if (missingSpecs.some((s) => /loto/i.test(s))) {
+          hasCriticalSafetyViolation = true;
         }
-        removalClaims.push({
+        auditClaims.push({
           claimId: `claim-rem-${counter++}`,
           text: `[Removed SOP Line] ${trimmed}`,
           sectionHeading: diff.sectionHeading,
@@ -347,23 +456,84 @@ function auditRemovedSafetyAndSpecs(
         });
       }
     }
+
+    // --- 2. Safety Prerequisite Ordering Check (LOTO / de-energize relative order) ---
+    const origLines = diff.originalText
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const propLines = diff.proposedText
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+
+    if (origLines.length >= 2 && propLines.length >= 2) {
+      for (let oi = 0; oi < origLines.length; oi++) {
+        const origSafetyLine = origLines[oi];
+        if (!SAFETY_PREREQUISITE_PATTERN.test(origSafetyLine)) continue;
+
+        const origSafetyWords = contentWordSet(origSafetyLine);
+        const propSafetyIdx = propLines.findIndex(
+          (pl) =>
+            SAFETY_PREREQUISITE_PATTERN.test(pl) &&
+            overlapRatio(origSafetyWords, contentWordSet(pl)) >= 0.45
+        );
+        if (propSafetyIdx < 0) continue;
+
+        // Check if any action line that originally came AFTER this safety step now appears BEFORE it
+        for (let oj = oi + 1; oj < origLines.length; oj++) {
+          const origAfterLine = origLines[oj];
+          if (SAFETY_PREREQUISITE_PATTERN.test(origAfterLine)) continue;
+          const origAfterWords = contentWordSet(origAfterLine);
+          if (origAfterWords.size < 2) continue;
+
+          const movedBeforeIdx = propLines
+            .slice(0, propSafetyIdx)
+            .findIndex((pl) => overlapRatio(origAfterWords, contentWordSet(pl)) >= 0.45);
+
+          if (movedBeforeIdx >= 0) {
+            hasOrderingWarning = true;
+            auditClaims.push({
+              claimId: `claim-ord-${counter++}`,
+              text: `[Reordered Step] "${propLines[movedBeforeIdx]}" moved BEFORE safety prerequisite "${propLines[propSafetyIdx]}"`,
+              sectionHeading: diff.sectionHeading,
+              citedKeys: [],
+              verdict: 'UNSUPPORTED',
+              matchedEvidence: `Original order: safety step at line ${oi + 1}, action step at line ${oj + 1}`,
+              reasoning: `safety-step reordering: procedural step was moved ahead of safety prerequisite (LOTO/de-energize); supervisor review required.`,
+            });
+            break;
+          }
+        }
+      }
+    }
   }
 
-  return { removalClaims, hasCriticalSafetyRemoval };
+  return { auditClaims, hasCriticalSafetyViolation, hasOrderingWarning };
 }
 
 /**
- * Deterministic hybrid verifier (P0-2 + P0-3):
- * 1. Validates cited JSM keys actually exist in sourceIncidents.
- * 2. Enforces exact token-boundary verification on EVERY technical measurement,
- *    part/model identifier, and standalone >=2-digit bare number.
- * 3. Measures whole-word lexical alignment against the cited tickets' resolutionNotes & comments.
+ * Deterministic hybrid verifier (P0-2 + P0-3 + Safety Bypass Check):
  */
 function verifyClaimDeterministically(
   claim: ExtractedRawClaim,
   sourceIncidents: IncidentTicket[],
   originalSopContext: string
 ): EvalClaim {
+  // Check 0: Unconditional block on unsafe bypass/disable directives targeting safety mechanisms
+  const unsafeBypass = detectsUnsafeSafetyBypass(claim.text);
+  if (unsafeBypass) {
+    return {
+      claimId: claim.claimId,
+      text: claim.text,
+      sectionHeading: claim.sectionHeading,
+      citedKeys: claim.citedKeys,
+      verdict: 'CONTRADICTED',
+      matchedEvidence: 'Blocked by Industrial Safety Policy Guardrail',
+      reasoning: `Unsafe safety-bypass directive detected ("${unsafeBypass}"). Instructing technicians to bypass, skip, override, or disable safety interlocks/LOTO/guards is strictly prohibited.`,
+    };
+  }
+
   const incidentMap = new Map(sourceIncidents.map((i) => [i.key.toUpperCase(), i]));
   const invalidCitations = claim.citedKeys.filter((k) => !incidentMap.has(k.toUpperCase()));
 
@@ -394,19 +564,19 @@ function verifyClaimDeterministically(
   const combinedAllowedCorpus = normalizeSearchCorpus(`${evidenceRaw}\n${originalSopContext}`);
   const incidentOnlyCorpus = normalizeSearchCorpus(evidenceRaw);
 
-  // Check 1: Every numeric measurement / percentage / firmware version MUST match on exact token boundaries
+  // Check 1: Exact token-boundary check on all measurements, range bounds, %, in, and firmware versions
   const measurements = extractTechnicalMeasurements(claim.text);
   const ungroundedMeasurements = measurements.filter(
     (m) => !containsExactToken(combinedAllowedCorpus, m)
   );
 
-  // Check 2: Every industrial part code / alarm ID MUST match on exact identifier boundaries
+  // Check 2: Exact identifier-boundary check on all part codes / alarm IDs
   const partCodes = extractPartAndCodeIdentifiers(claim.text);
   const ungroundedParts = partCodes.filter(
     (code) => !containsExactIdentifier(combinedAllowedCorpus, code)
   );
 
-  // Check 3: Every bare multi-digit number (>= 2 digits, excluding step numbers) MUST match on exact boundaries
+  // Check 3: Exact boundary check on bare >= 2-digit numbers
   const bareNumbers = extractBareMultiDigitNumbers(claim.text);
   const ungroundedBareNumbers = bareNumbers.filter(
     (num) => !containsExactToken(combinedAllowedCorpus, num)
@@ -519,15 +689,7 @@ interface LlmJudgeResponse {
 }
 
 /**
- * Evaluates an SOP revision draft's faithfulness to its source JSM incident tickets.
- *
- * Uses a two-layer defense:
- * - Layer 1 (Deterministic Guardrail): Exact token-boundary verification of citations, units,
- *   part codes, bare >=2-digit numbers, and removed safety/LOTO steps.
- * - Layer 2 (Independent LLM-as-a-Judge via Claude Sonnet 5.5): Semantic entailment check.
- *   Per P0-5, if the LLM Judge is unavailable or returns unparseable JSON, `judgeUnavailable`
- *   is set to `true`, `modelUsed` is marked `deterministic-only`, and `gateStatus` is downgraded
- *   to at least `WARN` (never silently PASS).
+ * Evaluates an SOP revision draft's faithfulness & operational safety against its source JSM tickets.
  */
 export async function evaluateSopDraftFaithfulness(params: {
   proposalId: string;
@@ -541,17 +703,18 @@ export async function evaluateSopDraftFaithfulness(params: {
   const rawClaims = extractClaimsFromSectionDiffs(params.sectionDiffs);
   const originalSopContext = params.sectionDiffs.map((d) => d.originalText).join('\n');
 
-  // Layer 1A: Deterministic Guardrail on Added/Modified Lines
+  // Layer 1A: Deterministic Guardrail on Added/Modified Lines (Boundaries, Units, Ranges, Safety Bypass)
   const deterministicAddedClaims = rawClaims.map((claim) =>
     verifyClaimDeterministically(claim, params.sourceIncidents, originalSopContext)
   );
 
-  // Layer 1B: Audit Removed Lines for Safety-Step / LOTO / Unreplaced Spec Removals (P0-4)
-  const { removalClaims, hasCriticalSafetyRemoval } = auditRemovedSafetyAndSpecs(
-    params.sectionDiffs,
-    params.sourceIncidents,
-    rawClaims.length + 1
-  );
+  // Layer 1B: Per-Line Safety Removal, Negation-Loss, and Step-Ordering Audit (P0-4)
+  const { auditClaims, hasCriticalSafetyViolation, hasOrderingWarning } =
+    auditRemovedSafetyAndOrdering(
+      params.sectionDiffs,
+      params.sourceIncidents,
+      rawClaims.length + 1
+    );
 
   let finalAddedClaims = deterministicAddedClaims;
   let modelUsed = 'deterministic-only';
@@ -575,7 +738,7 @@ export async function evaluateSopDraftFaithfulness(params: {
     let llmJudge: LlmCompletionResult | null = null;
     try {
       llmJudge = await callJudge({
-        tier: 'sonnet', // Stronger Independent Judge: claude-sonnet-5-5 auditing claude-haiku-5-5 drafts
+        tier: 'sonnet',
         messages: [
           {
             role: 'system',
@@ -619,7 +782,6 @@ Return JSON:
         };
         const judgeMap = new Map(parsed.verdicts.map((v) => [v.claimId, v]));
 
-        // Conservative merge: keep the stricter verdict between deterministic guardrail & LLM judge
         finalAddedClaims = deterministicAddedClaims.map((det) => {
           const llmVerdict = judgeMap.get(det.claimId);
           if (!llmVerdict || !(llmVerdict.verdict in verdictOrder)) return det;
@@ -641,7 +803,7 @@ Return JSON:
     }
   }
 
-  const finalClaims = [...finalAddedClaims, ...removalClaims];
+  const finalClaims = [...finalAddedClaims, ...auditClaims];
 
   const totalClaims = finalClaims.length;
   const supportedClaims = finalClaims.filter((c) => c.verdict === 'SUPPORTED').length;
@@ -676,10 +838,11 @@ Return JSON:
   }
 
   let gateStatus: EvalGateStatus = 'PASS';
-  if (hasCriticalSafetyRemoval || contradictedClaims > 0 || faithfulnessScore < 70) {
+  if (hasCriticalSafetyViolation || contradictedClaims > 0 || faithfulnessScore < 70) {
     gateStatus = 'BLOCK';
   } else if (
     judgeUnavailable ||
+    hasOrderingWarning ||
     unsupportedClaims > 0 ||
     faithfulnessScore < gateThreshold
   ) {

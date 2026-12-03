@@ -40,7 +40,8 @@ export const SopHealthMatrix: React.FC<SopHealthMatrixProps> = ({
       <div className="sop-matrix-grid">
         {sops.map((sop) => {
           const prop = proposalByPageId.get(sop.pageId);
-          const isDrifted = prop && prop.status === 'PENDING_REVIEW';
+          const isDrifted =
+            prop && (prop.status === 'PENDING_REVIEW' || prop.status === 'AWAITING_CAPA_SIGN_OFF');
           const isHealed = prop && prop.status === 'PUBLISHED';
           const isSelected = Boolean(prop && prop.proposalId === selectedProposalId);
 

@@ -132,7 +132,11 @@ export interface FaithfulnessReport {
   claims: EvalClaim[];
 }
 
-export type ProposalStatus = 'PENDING_REVIEW' | 'PUBLISHED' | 'REJECTED';
+export type ProposalStatus =
+  | 'PENDING_REVIEW'
+  | 'AWAITING_CAPA_SIGN_OFF'
+  | 'PUBLISHED'
+  | 'REJECTED';
 
 export type ComplianceFramework =
   | 'ISO_9001_IATF_16949'
@@ -143,6 +147,7 @@ export interface CapaSignOff {
   capaId: string;
   framework: ComplianceFramework;
   approverName: string;
+  approverAccountId: string;
   approverRole: string;
   verificationAttestation: boolean;
   signedAt: string;
@@ -162,9 +167,12 @@ export interface SopProposal {
   status: ProposalStatus;
   createdAt: string;
   updatedAt: string;
+  approvalRequestedAt?: string;
+  approvalRequestedBy?: string;
   publishedAt?: string;
   publishedBy?: string;
   capaSignOff?: CapaSignOff;
+  jsmBacklinksPosted?: number;
   rejectionReason?: string;
   executiveSummary: string;
   driftItems: DriftItem[];
@@ -190,8 +198,16 @@ export interface ScanRunRecord {
 export interface AuditLogEntry {
   auditId: string;
   timestamp: string;
-  action: 'SCAN_COMPLETED' | 'DRAFT_CREATED' | 'EVAL_COMPLETED' | 'SOP_PUBLISHED' | 'DRAFT_REJECTED';
+  action:
+    | 'SCAN_COMPLETED'
+    | 'DRAFT_CREATED'
+    | 'EVAL_COMPLETED'
+    | 'APPROVAL_REQUESTED'
+    | 'SOP_PUBLISHED'
+    | 'DRAFT_REJECTED'
+    | 'CONFIG_UPDATED';
   actor: string;
+  actorAccountId?: string;
   proposalId?: string;
   sopPageId?: string;
   sopTitle?: string;

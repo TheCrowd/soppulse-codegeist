@@ -3,6 +3,10 @@ import Resolver from '@forge/resolver';
 import { computeSectionDiff } from '../services/diffService';
 import { evaluateSopDraftFaithfulness } from '../services/evalService';
 import {
+  getAuthenticatedAtlassianUser,
+  verifyUserCanAdministerConfig,
+} from '../services/jsmService';
+import {
   approveAndPublishProposal,
   generateProposalForTarget,
   getDashboardSnapshot,
@@ -13,6 +17,7 @@ import {
   updateProposalSectionText,
 } from '../services/workflowService';
 import {
+  appendAuditEntry,
   getActiveScanJob,
   getConfig,
   getProposalById,
@@ -24,13 +29,49 @@ import type { ActiveScanJob, AppConfig } from '../types/domain';
 const resolver = new Resolver();
 const pipelineQueue = new Queue({ key: 'soppulse-pipeline-queue' });
 
+export async function authorizeConfigUpdate(params: {
+  accountId?: string;
+  projectKey?: string;
+  permissionVerifier?: typeof verifyUserCanAdministerConfig;
+}): Promise<void> {
+  if (!params.accountId?.trim()) {
+    throw new Error('Unauthorized: Authenticated Atlassian user context required to modify SOPPulse configuration.');
+  }
+  const verify = params.permissionVerifier ?? verifyUserCanAdministerConfig;
+  const check = await verify(params.projectKey);
+  if (!check.allowed) {
+    throw new Error(`Forbidden: ${check.reason ?? 'Administrator permission required to modify SOPPulse configuration.'}`);
+  }
+}
+
 resolver.define('getDashboard', async () => {
-  return await getDashboardSnapshot();
+  try {
+    return await getDashboardSnapshot();
+  } catch (err) {
+    const config = await getConfig();
+    return {
+      setupRequired: true,
+      errorMessage: err instanceof Error ? err.message : String(err),
+      config,
+      proposals: [],
+      clusters: [],
+      sops: [],
+      recentRuns: [],
+      auditLog: [],
+      metrics: {
+        activeDriftAlerts: 0,
+        publishedHeals: 0,
+        meanFaithfulnessScore: 100,
+        incidentsAnalyzed: 0,
+        estimatedHoursSaved: 0,
+      },
+      dataSource: 'LIVE_ATLASSIAN' as const,
+    };
+  }
 });
 
 /**
- * Enqueues a full drift scan onto Forge Async Events (@forge/events) with up to 300s worker timeout,
- * preventing 25s synchronous resolver timeouts when running live Claude Haiku 5.5 + Sonnet 5.5 calls.
+ * Enqueues a full drift scan onto Forge Async Events (@forge/events) with up to 300s worker timeout.
  */
 resolver.define('startAsyncScan', async (req) => {
   const payload = (req.payload ?? {}) as {
@@ -120,7 +161,13 @@ resolver.define('saveEditedSection', async (req) => {
     proposedText: string;
     editedBy?: string;
   };
-  await updateProposalSectionText(payload);
+  const accountId = (req.context as { accountId?: string })?.accountId;
+  const user = await getAuthenticatedAtlassianUser();
+  await updateProposalSectionText({
+    ...payload,
+    editedBy: user?.displayName ?? payload.editedBy,
+    editorAccountId: user?.accountId ?? accountId,
+  });
   return await getDashboardSnapshot();
 });
 
@@ -134,11 +181,14 @@ resolver.define('publishProposal', async (req) => {
     verificationAttestation?: boolean;
     forceOverride?: boolean;
   };
-  const accountId = (req.context as { accountId?: string })?.accountId;
+  const contextAccountId = (req.context as { accountId?: string })?.accountId;
+  const verifiedUser = await getAuthenticatedAtlassianUser();
+
   const result = await approveAndPublishProposal({
     ...payload,
     channel: 'UI',
-    actorAccountId: accountId,
+    actorAccountId: verifiedUser?.accountId ?? contextAccountId,
+    approvedBy: verifiedUser?.displayName ?? payload.approvedBy,
   });
   const dashboard = await getDashboardSnapshot();
   return { result, dashboard };
@@ -150,29 +200,49 @@ resolver.define('rejectProposal', async (req) => {
     reason?: string;
     rejectedBy?: string;
   };
-  await rejectProposal(payload);
-  return await getDashboardSnapshot();
-});
-
-resolver.define('updateConfig', async (req) => {
-  const payload = (req.payload ?? {}) as Partial<AppConfig>;
-  await saveConfig(payload);
-  await runFullDriftScan({
-    triggeredBy: 'MANUAL_UI',
-    projectKey: payload.jsmProjectKey,
-    spaceKey: payload.confluenceSpaceKey,
-    lookbackDays: payload.lookbackDays,
-    actor: 'Config Updated',
+  const contextAccountId = (req.context as { accountId?: string })?.accountId;
+  const verifiedUser = await getAuthenticatedAtlassianUser();
+  await rejectProposal({
+    ...payload,
+    rejectedBy: verifiedUser?.displayName ?? payload.rejectedBy,
+    actorAccountId: verifiedUser?.accountId ?? contextAccountId,
   });
   return await getDashboardSnapshot();
 });
 
 /**
- * Interactive Eval Gate stress-test: injects a synthetic hallucinated measurement (42 Nm / 51 C)
- * and a fabricated JSM citation ([OPS-999]) into a copy of the proposal and runs the REAL
- * Faithfulness Eval engine so supervisors & judges can see the BLOCK gate in action without
- * mutating the stored grounded proposal.
+ * RBAC-protected configuration update (Opus New Issue #4):
+ * Requires authenticated admin user (Jira Admin or Project Admin) and strictly enforces
+ * faithfulnessThreshold in [70..100] so no user can disable the eval gate.
  */
+resolver.define('updateConfig', async (req) => {
+  const payload = (req.payload ?? {}) as Partial<AppConfig>;
+  const contextAccountId = (req.context as { accountId?: string })?.accountId;
+  const currentConfig = await getConfig();
+
+  await authorizeConfigUpdate({
+    accountId: contextAccountId,
+    projectKey: payload.jsmProjectKey ?? currentConfig.jsmProjectKey,
+  });
+
+  const saved = await saveConfig(payload);
+  await appendAuditEntry({
+    action: 'CONFIG_UPDATED',
+    actor: contextAccountId ?? 'Admin',
+    actorAccountId: contextAccountId,
+    details: `Updated config: JSM=${saved.jsmProjectKey}, Space=${saved.confluenceSpaceKey}, Threshold=${saved.faithfulnessThreshold}%, DemoFallback=${saved.demoModeFallback}.`,
+  });
+
+  await runFullDriftScan({
+    triggeredBy: 'MANUAL_UI',
+    projectKey: saved.jsmProjectKey,
+    spaceKey: saved.confluenceSpaceKey,
+    lookbackDays: saved.lookbackDays,
+    actor: 'Admin Config Update',
+  });
+  return await getDashboardSnapshot();
+});
+
 resolver.define('simulateHallucinationTrap', async (req) => {
   const { proposalId } = (req.payload ?? {}) as { proposalId: string };
   const proposal = await getProposalById(proposalId);

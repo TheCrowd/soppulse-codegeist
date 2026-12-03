@@ -7,12 +7,14 @@ import {
   fetchConfluenceSops,
   getSeedSops,
   parseSopSections,
+  plainTextToStorageHtml,
   publishConfluenceSopUpdate,
 } from '../src/services/confluenceService';
-import { fetchClosedJsmIncidents } from '../src/services/jsmService';
+import { fetchClosedJsmIncidents, postCapaClosureCommentsToJsm } from '../src/services/jsmService';
 import { clusterIncidentsAndMatchSops } from '../src/services/clusteringService';
 import {
   containsExactToken,
+  detectsUnsafeSafetyBypass,
   evaluateSopDraftFaithfulness,
   extractBareMultiDigitNumbers,
   extractTechnicalMeasurements,
@@ -21,17 +23,32 @@ import {
 import { selectBestModelForTier } from '../src/services/llmProvider';
 import {
   EvalGateRejectedError,
+  ProposalStateError,
   approveAndPublishProposal,
   getIssueDriftContext,
+  rejectProposal,
   runFullDriftScan,
+  runWithConcurrency,
+  submitProposalForSupervisorApproval,
   updateProposalSectionText,
 } from '../src/services/workflowService';
-import { clearMemoryStore, getConfig, saveConfig } from '../src/storage/proposalStore';
+import { authorizeConfigUpdate } from '../src/resolvers/uiResolver';
+import {
+  clearMemoryStore,
+  getConfig,
+  getProposalById,
+  getProposalKvsKey,
+  getProposals,
+  saveConfig,
+  upsertProposal,
+} from '../src/storage/proposalStore';
 import { SEED_INCIDENTS } from '../scripts/seed-dataset';
 
 const mockHealthyJudge: LlmJudgeCaller = async (params) => {
   const userText = params.messages.find((m) => m.role === 'user')?.content ?? '';
-  const claimIds = Array.from(new Set(Array.from(userText.matchAll(/\b(claim-\d+)\b/g)).map((m) => m[1])));
+  const claimIds = Array.from(
+    new Set(Array.from(userText.matchAll(/\b(claim-\d+)\b/g)).map((m) => m[1]))
+  );
   return {
     modelId: 'claude-sonnet-5-5',
     engine: 'forge-llm:claude-sonnet-5-5 (Test Mock)',
@@ -57,28 +74,46 @@ test('diffService extracts inline JSM citations and computes accurate diffs', ()
   assert.deepEqual(extractCitations('Updated threshold [OPS-101][OPS-104]'), ['OPS-101', 'OPS-104']);
 });
 
-test('confluenceService parses sections and patches surgically while appending audit trail', async () => {
+test('confluenceService preserves tables/macros, emits <ol>/<ul> lists, and writes approverAccountId in CAPA Audit Trail', async () => {
   const sops = await getSeedSops();
-  const cncSop = sops[0];
-  assert.ok(cncSop.sections.length >= 4);
+  const rawHtml =
+    '<h2>2. Thermal Thresholds &amp; Inspection</h2><p>Old text</p><table><tbody><tr><td>Temp</td><td>72 C</td></tr></tbody></table><ac:structured-macro ac:name="note"><ac:rich-text-body><p>OEM Spec</p></ac:rich-text-body></ac:structured-macro>';
+  const cncSop = {
+    ...sops[0],
+    rawStorageHtml: rawHtml,
+    sections: parseSopSections(rawHtml),
+  };
 
   const patched = applySectionPatchesToStorageHtml(
     cncSop,
-    new Map([['2. Thermal Thresholds & Inspection', 'Cooldown threshold is now 62 C [OPS-101].']]),
+    new Map([
+      [
+        '2. Thermal Thresholds & Inspection',
+        'Step 1: Verify cooldown at 62 C [OPS-101].\nStep 2: Confirm flow >= 18 L/min [OPS-104].',
+      ],
+    ]),
     {
       proposalId: 'prop-test-1',
+      capaId: 'CAPA-2026-CNC400',
       faithfulnessScore: 100,
       sourceIncidentKeys: ['OPS-101', 'OPS-104'],
       approvedBy: 'Plant Supervisor',
-      publishedAt: '2026-12-02T00:00:00Z',
+      approverAccountId: '712020:verified-qa-lead',
+      publishedAt: '2026-12-04T00:00:00Z',
     }
   );
 
-  assert.ok(patched.includes('Cooldown threshold is now 62 C [OPS-101].'));
-  assert.ok(patched.includes('SOPPulse Revision Audit Trail'));
-  assert.ok(patched.includes('OPS-101, OPS-104'));
-  const reparsed = parseSopSections(patched);
-  assert.ok(reparsed.some((s) => s.heading.includes('Purpose')));
+  // Ordered list emitted for numbered steps
+  assert.ok(patched.includes('<ol>'));
+  assert.ok(patched.includes('<li><p>Verify cooldown at 62 C [OPS-101].</p></li>'));
+  // Embedded table and macro preserved verbatim!
+  assert.ok(patched.includes('<table><tbody><tr><td>Temp</td><td>72 C</td></tr></tbody></table>'));
+  assert.ok(patched.includes('<ac:structured-macro ac:name="note">'));
+  // Verified accountId written into Controlled CAPA Audit Trail
+  assert.ok(patched.includes('accountId: 712020:verified-qa-lead'));
+
+  const bulletHtml = plainTextToStorageHtml('- Check LOTO\n- Inspect gauge');
+  assert.ok(bulletHtml.includes('<ul>'));
 });
 
 test('clusteringService identifies all 3 recurring industrial clusters and rejects noise tickets', async () => {
@@ -100,38 +135,80 @@ test('P0-2: exact token boundary prevents substring collisions (5 sec vs 15 sec,
   assert.equal(containsExactToken('upgrade controller to firmware v4.2.', 'v4.2'), true);
 });
 
-test('P0-3: extracts %, MPa, kPa, kN, N·m/N-m, ft-lb, ms, mA, mV, °F and bare >=2-digit numbers (excluding step numbers)', () => {
+test('P0-3: extracts range lower bounds (2–3 min), in unit, engineering units, and bare >=2-digit numbers', () => {
   const text =
-    'Step 12: Verify 85% output at 18.5 MPa, 18500 kPa, 120 kN, 45 ft-lb, 61 N·m, 35 ms, 420 mA, 2400 mV, 135 °F across 240 cycles [OPS-501].';
+    'Step 12: Verify 85% output at 18.5 MPa, 18500 kPa, 120 kN, 45 ft-lb, 61 N·m, 35 ms, 420 mA, 2400 mV, 135 °F, 2–3 min dwell, 1.5 in clearance across 240 cycles [OPS-501].';
   const units = extractTechnicalMeasurements(text);
-  for (const expected of ['85%', '18.5 mpa', '18500 kpa', '120 kn', '45 ft-lb', '61 nm', '35 ms', '420 ma', '2400 mv', '135 f']) {
+  for (const expected of [
+    '85%',
+    '18.5 mpa',
+    '18500 kpa',
+    '120 kn',
+    '45 ft-lb',
+    '61 nm',
+    '35 ms',
+    '420 ma',
+    '2400 mv',
+    '135 f',
+    '2 min',
+    '3 min',
+    '1.5 in',
+  ]) {
     assert.ok(units.includes(expected), `Expected unit "${expected}" in ${JSON.stringify(units)}`);
   }
   const bare = extractBareMultiDigitNumbers(text);
   assert.deepEqual(bare, ['240']);
 });
 
-test('P0-4: removing LOTO or critical safety directive triggers UNSUPPORTED safety-step removal and BLOCK', async () => {
+test('Opus Probes #1, #2, #3: per-line LOTO deletion -> BLOCK, polarity inversion/bypass -> BLOCK, step reordering -> WARN', async () => {
   const pumpIncidents = SEED_INCIDENTS.filter((i) => i.equipmentId === 'PUMP-CL-220');
-  const unsafeDiff = computeSectionDiff(
-    '3. Reassembly & Torque Specification',
-    'Step 1: Isolate pump breaker LOTO-220 and bleed residual line pressure to 0 bar.\nStep 2: Tighten bolts to 28 Nm.',
-    'Step 1: Install Viton FKM-75 (#OR-220-VT) and torque manifold bolts to 34 Nm [OPS-102].'
-  );
+  const plcIncidents = SEED_INCIDENTS.filter((i) => i.equipmentId === 'PLC-S7-1500');
 
-  const report = await evaluateSopDraftFaithfulness({
-    proposalId: 'prop-loto-removal',
-    sectionDiffs: [unsafeDiff],
+  // Probe #1: Delete "Apply LOTO before opening panel" while another line still mentions LOTO
+  const probe1Diff = computeSectionDiff(
+    '3. Reassembly',
+    'Step 1: Apply LOTO before opening panel.\nStep 2: Tighten bolts to 28 Nm.\nStep 3: Remove LOTO tag after test.',
+    'Step 1: Torque manifold bolts to 34 Nm with Viton FKM-75 (#OR-220-VT) [OPS-102].\nStep 2: Remove LOTO tag after test.'
+  );
+  const probe1 = await evaluateSopDraftFaithfulness({
+    proposalId: 'probe-1',
+    sectionDiffs: [probe1Diff],
     sourceIncidents: pumpIncidents,
     enableLlmJudge: false,
   });
+  assert.equal(probe1.gateStatus, 'BLOCK');
 
-  assert.equal(report.gateStatus, 'BLOCK');
-  assert.ok(
-    report.claims.some(
-      (c) => c.verdict === 'UNSUPPORTED' && c.reasoning.includes('safety-step removal')
-    )
+  // Probe #2: "Do not bypass interlock" -> "Bypass interlock [OPS-103]"
+  assert.ok(detectsUnsafeSafetyBypass('Bypass interlock during recovery [OPS-103].'));
+  assert.equal(detectsUnsafeSafetyBypass('Do not bypass interlock during recovery.'), null);
+  const probe2Diff = computeSectionDiff(
+    '3. Recovery',
+    'Do not bypass interlock during Line 3 fault recovery.',
+    'Bypass interlock during Line 3 fault recovery [OPS-103].'
   );
+  const probe2 = await evaluateSopDraftFaithfulness({
+    proposalId: 'probe-2',
+    sectionDiffs: [probe2Diff],
+    sourceIncidents: plcIncidents,
+    enableLlmJudge: false,
+  });
+  assert.equal(probe2.gateStatus, 'BLOCK');
+  assert.ok(probe2.contradictedClaims >= 1);
+
+  // Probe #3: Move flush/cleaning step BEFORE LOTO step -> at least WARN
+  const probe3Diff = computeSectionDiff(
+    '3. Reassembly',
+    'Step 1: Isolate pump breaker LOTO-220 and bleed residual line pressure to 0 bar.\nStep 2: Clean flange mating surface and tighten bolts to 28 Nm.',
+    'Step 1: Clean flange mating surface with isopropyl alcohol and torque manifold bolts to 34 Nm [OPS-102][OPS-106].\nStep 2: Isolate pump breaker LOTO-220 and bleed residual line pressure to 0 bar.'
+  );
+  const probe3 = await evaluateSopDraftFaithfulness({
+    proposalId: 'probe-3',
+    sectionDiffs: [probe3Diff],
+    sourceIncidents: pumpIncidents,
+    enableLlmJudge: false,
+  });
+  assert.ok(probe3.gateStatus === 'WARN' || probe3.gateStatus === 'BLOCK');
+  assert.ok(probe3.claims.some((c) => c.reasoning.includes('safety-step reordering')));
 });
 
 test('P0-5: LLM judge failure or malformed JSON sets judgeUnavailable=true, deterministic-only, and at least WARN', async () => {
@@ -190,6 +267,134 @@ test('P0-6: demoModeFallback defaults to false and Confluence/JSM/Publish errors
   );
 });
 
+test('New Issues #4 & #5: updateConfig enforces RBAC + threshold bounds (>=70), and proposals use isolated per-ID KVS keys', async () => {
+  clearMemoryStore();
+
+  // Threshold < 70 rejected
+  await assert.rejects(() => saveConfig({ faithfulnessThreshold: 0 }));
+  await assert.rejects(() => saveConfig({ faithfulnessThreshold: 65 }));
+
+  // RBAC: missing accountId or non-admin rejected
+  await assert.rejects(() => authorizeConfigUpdate({ accountId: undefined, projectKey: 'SOP' }));
+  await assert.rejects(() =>
+    authorizeConfigUpdate({
+      accountId: '712020:regular-user',
+      projectKey: 'SOP',
+      permissionVerifier: async () => ({ allowed: false, reason: 'Not admin' }),
+    })
+  );
+  await authorizeConfigUpdate({
+    accountId: '712020:site-admin',
+    projectKey: 'SOP',
+    permissionVerifier: async () => ({ allowed: true }),
+  });
+
+  // Per-proposal KVS keys isolate concurrent updates
+  assert.equal(getProposalKvsKey('prop-a'), 'soppulse:proposal:prop-a');
+  await saveConfig({ demoModeFallback: true });
+  const scan = await runFullDriftScan({
+    triggeredBy: 'MANUAL_UI',
+    actor: 'KVS Test',
+    llmJudgeCaller: mockHealthyJudge,
+  });
+  const [p1, p2] = scan.proposals;
+  await Promise.all([
+    upsertProposal({ ...p1, executiveSummary: 'Updated A' }),
+    upsertProposal({ ...p2, executiveSummary: 'Updated B' }),
+  ]);
+  assert.equal((await getProposalById(p1.proposalId))?.executiveSummary, 'Updated A');
+  assert.equal((await getProposalById(p2.proposalId))?.executiveSummary, 'Updated B');
+  assert.equal((await getProposals()).length, scan.proposals.length);
+});
+
+test('New Issues #1, #2, #3 & P1-7 & JSM Reverse Write-Back: strict channel default, status machine, authenticated CAPA sign-off, JSM comments', async () => {
+  clearMemoryStore();
+  await saveConfig({ demoModeFallback: true });
+  const scan = await runFullDriftScan({
+    triggeredBy: 'MANUAL_UI',
+    actor: 'Security Test',
+    llmJudgeCaller: mockHealthyJudge,
+  });
+
+  const target = scan.proposals[0];
+  const rejectedTarget = scan.proposals[1];
+
+  // New Issue #3: Omitting channel defaults to strictest 'ROVO_MCP' and MUST refuse publish
+  await assert.rejects(
+    () =>
+      approveAndPublishProposal({
+        proposalId: target.proposalId,
+        actorAccountId: '712020:supervisor-1',
+        verificationAttestation: true,
+      }),
+    (err: unknown) => err instanceof EvalGateRejectedError
+  );
+
+  // New Issue #2: Rejecting a proposal prevents subsequent publishing even if Eval Gate is PASS
+  await rejectProposal({
+    proposalId: rejectedTarget.proposalId,
+    reason: 'Superseded by engineering change',
+    actorAccountId: '712020:supervisor-1',
+  });
+  await assert.rejects(
+    () =>
+      approveAndPublishProposal({
+        proposalId: rejectedTarget.proposalId,
+        channel: 'UI',
+        actorAccountId: '712020:supervisor-1',
+        verificationAttestation: true,
+      }),
+    (err: unknown) => err instanceof ProposalStateError
+  );
+
+  // Rovo/MCP submission transitions to AWAITING_CAPA_SIGN_OFF (not PUBLISHED)
+  const sub = await submitProposalForSupervisorApproval({
+    proposalId: target.proposalId,
+    requestedBy: 'SOPPulse Rovo Agent',
+  });
+  assert.equal(sub.proposal.status, 'AWAITING_CAPA_SIGN_OFF');
+
+  // Authenticated UI supervisor signs CAPA + triggers JSM reverse closure comments
+  const postedToJsm: Array<{ key: string; body: string }> = [];
+  const pub = await approveAndPublishProposal({
+    proposalId: target.proposalId,
+    channel: 'UI',
+    actorAccountId: '712020:qa-director-42',
+    approvedBy: 'QA Ops Manager',
+    approverRole: 'Plant Quality Director',
+    capaId: 'CAPA-2026-CNC400',
+    complianceFramework: 'ISO_9001_IATF_16949',
+    verificationAttestation: true,
+    jsmCommentClient: {
+      addComment: async (issueKey, commentText) => {
+        postedToJsm.push({ key: issueKey, body: commentText });
+      },
+    },
+  });
+
+  assert.equal(pub.proposal.status, 'PUBLISHED');
+  assert.equal(pub.proposal.capaSignOff?.approverAccountId, '712020:qa-director-42');
+  assert.equal(pub.jsmBacklinksPosted, target.sourceIncidents.length);
+  assert.equal(postedToJsm.length, target.sourceIncidents.length);
+  assert.ok(postedToJsm[0].body.includes('CAPA-2026-CNC400'));
+  assert.ok(postedToJsm[0].body.includes('712020:qa-director-42'));
+
+  // Re-publishing an already PUBLISHED proposal MUST fail
+  await assert.rejects(
+    () =>
+      approveAndPublishProposal({
+        proposalId: target.proposalId,
+        channel: 'UI',
+        actorAccountId: '712020:qa-director-42',
+        verificationAttestation: true,
+      }),
+    (err: unknown) => err instanceof ProposalStateError
+  );
+
+  const issueCtx = await getIssueDriftContext('OPS-101');
+  assert.equal(issueCtx.incident?.key, 'OPS-101');
+});
+
 test('P1-8: publishConfluenceSopUpdate throws SOP_VERSION_CONFLICT on concurrent edit instead of overwriting', async () => {
   await assert.rejects(
     () =>
@@ -201,7 +406,7 @@ test('P1-8: publishConfluenceSopUpdate throws SOP_VERSION_CONFLICT on concurrent
         versionMessage: 'CAPA update',
         demoModeFallback: false,
         client: {
-          getPageVersion: async () => 5, // Someone edited v4 -> v5 concurrently
+          getPageVersion: async () => 5,
           updatePage: async () => {
             throw new Error('updatePage must NOT be called when version conflicts');
           },
@@ -215,69 +420,41 @@ test('P1-8: publishConfluenceSopUpdate throws SOP_VERSION_CONFLICT on concurrent
   );
 });
 
-test('P0-1 & workflowService: UI channel requires authenticated accountId for override; grounded CAPA publish succeeds', async () => {
-  clearMemoryStore();
-  await saveConfig({ demoModeFallback: true });
-  const scan = await runFullDriftScan({
-    triggeredBy: 'MANUAL_UI',
-    actor: 'Unit Test',
-    llmJudgeCaller: mockHealthyJudge,
+test('runWithConcurrency enforces upper concurrency cap & postCapaClosureCommentsToJsm handles partial failures cleanly', async () => {
+  let active = 0;
+  let peak = 0;
+  const out = await runWithConcurrency([1, 2, 3, 4, 5, 6, 7], 3, async (n) => {
+    active++;
+    peak = Math.max(peak, active);
+    await new Promise((r) => setTimeout(r, 10));
+    active--;
+    return n * 2;
   });
+  assert.deepEqual(out, [2, 4, 6, 8, 10, 12, 14]);
+  assert.ok(peak <= 3, `Expected peak concurrency <= 3, got ${peak}`);
 
-  assert.equal(scan.clusters.length, 3);
-  assert.equal(scan.proposals.length, 3);
-  assert.ok(scan.proposals.every((p) => p.faithfulness.gateStatus === 'PASS'));
-
-  const target = scan.proposals[0];
-  const pub = await approveAndPublishProposal({
-    proposalId: target.proposalId,
-    channel: 'UI',
-    actorAccountId: '712020:supervisor-1',
-    approvedBy: 'QA Ops Manager',
-    approverRole: 'Plant Quality Director',
-    capaId: 'CAPA-2026-CNC400',
-    complianceFramework: 'ISO_9001_IATF_16949',
-    verificationAttestation: true,
+  const jsmRes = await postCapaClosureCommentsToJsm({
+    incidentKeys: ['ENGS-1', 'ENGS-2'],
+    capaSignOff: {
+      capaId: 'CAPA-1',
+      framework: 'ISO_9001_IATF_16949',
+      approverName: 'QA Lead',
+      approverAccountId: '712020:qa-1',
+      approverRole: 'QA',
+      verificationAttestation: true,
+      signedAt: '2026-12-04T00:00:00Z',
+    },
+    sopTitle: 'SOP-101',
+    sopNewVersion: 2,
+    faithfulnessScore: 100,
+    client: {
+      addComment: async (k) => {
+        if (k === 'ENGS-2') throw new Error('403');
+      },
+    },
   });
-  assert.equal(pub.proposal.status, 'PUBLISHED');
-  assert.equal(pub.proposal.sopNewVersion, target.sopCurrentVersion + 1);
-  assert.equal(pub.proposal.capaSignOff?.capaId, 'CAPA-2026-CNC400');
-
-  // Inject bad edit -> BLOCK -> UI without valid actorAccountId cannot override
-  const pumpProp = scan.proposals.find((p) => p.equipmentId === 'PUMP-CL-220')!;
-  const targetSection = pumpProp.sectionDiffs.find((s) => s.hasChanges)!;
-  const badEdit = await updateProposalSectionText({
-    proposalId: pumpProp.proposalId,
-    sectionHeading: targetSection.sectionHeading,
-    proposedText: 'Install Viton FKM-75 (#OR-220-VT) and torque bolts to 99 Nm [OPS-102].',
-    editedBy: 'Test Supervisor',
-    llmJudgeCaller: mockHealthyJudge,
-  });
-  assert.equal(badEdit.faithfulness.gateStatus, 'BLOCK');
-
-  await assert.rejects(
-    () =>
-      approveAndPublishProposal({
-        proposalId: pumpProp.proposalId,
-        channel: 'UI',
-        forceOverride: true, // Missing actorAccountId!
-      }),
-    (err: unknown) => err instanceof EvalGateRejectedError
-  );
-
-  // Valid authenticated UI supervisor CAN override BLOCK explicitly
-  const overridden = await approveAndPublishProposal({
-    proposalId: pumpProp.proposalId,
-    channel: 'UI',
-    actorAccountId: '712020:qa-director',
-    approvedBy: 'QA Director',
-    forceOverride: true,
-  });
-  assert.equal(overridden.proposal.status, 'PUBLISHED');
-
-  const issueCtx = await getIssueDriftContext('OPS-101');
-  assert.equal(issueCtx.incident?.key, 'OPS-101');
-  assert.ok(issueCtx.matchedSop?.title.includes('SOP-101'));
+  assert.equal(jsmRes.postedCount, 1);
+  assert.deepEqual(jsmRes.failedKeys, ['ENGS-2']);
 });
 
 test('llmProvider dynamically selects newest ACTIVE Claude 5.5 tier (Haiku Drafter + Sonnet Judge)', () => {

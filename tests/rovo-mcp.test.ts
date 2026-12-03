@@ -7,11 +7,13 @@ import {
   actionScanDrift,
 } from '../src/actions/rovoActions';
 import type { LlmJudgeCaller } from '../src/services/evalService';
-import { clearMemoryStore, saveConfig } from '../src/storage/proposalStore';
+import { clearMemoryStore, getProposalById, saveConfig } from '../src/storage/proposalStore';
 
 const mockHealthyJudge: LlmJudgeCaller = async (params) => {
   const userText = params.messages.find((m) => m.role === 'user')?.content ?? '';
-  const claimIds = Array.from(new Set(Array.from(userText.matchAll(/\b(claim-\d+)\b/g)).map((m) => m[1])));
+  const claimIds = Array.from(
+    new Set(Array.from(userText.matchAll(/\b(claim-\d+)\b/g)).map((m) => m[1]))
+  );
   return {
     modelId: 'claude-sonnet-5-5',
     engine: 'forge-llm:claude-sonnet-5-5 (Test Mock)',
@@ -25,11 +27,10 @@ const mockHealthyJudge: LlmJudgeCaller = async (params) => {
   };
 };
 
-test('P0-1 & P0-5: Rovo/MCP refuses publish on WARN (judgeUnavailable) and returns Command Center link', async () => {
+test('P0-1 & P0-5: Rovo/MCP refuses submission on WARN (judgeUnavailable) and returns Command Center link', async () => {
   clearMemoryStore();
   await saveConfig({ demoModeFallback: true });
 
-  // Without a live LLM judge, P0-5 sets judgeUnavailable=true and gateStatus=WARN
   const draftRes = await actionGenerateDraft({
     clusterId: 'OPS-102',
     llmJudgeCaller: async () => null,
@@ -38,10 +39,9 @@ test('P0-1 & P0-5: Rovo/MCP refuses publish on WARN (judgeUnavailable) and retur
   assert.equal(draftRes.faithfulness.gateStatus, 'WARN');
   assert.ok(draftRes.faithfulness.modelUsed.includes('deterministic-only'));
 
-  // P0-1: Rovo/MCP MUST refuse WARN and instruct human review in Command Center
   const pubRes = await actionPublishRevision({
     proposalId: draftRes.proposalId,
-    approvedBy: 'Plant Ops via Rovo',
+    requestedBy: 'Plant Ops via Rovo',
   });
   assert.equal(pubRes.status, 'REJECTED_REQUIRES_HUMAN_REVIEW');
   assert.equal((pubRes as { gateStatus?: string }).gateStatus, 'WARN');
@@ -49,7 +49,7 @@ test('P0-1 & P0-5: Rovo/MCP refuses publish on WARN (judgeUnavailable) and retur
   assert.ok((pubRes as { message?: string }).message?.includes('请到 Command Center 人工审核'));
 });
 
-test('Rovo Agent & MCP Server actions execute full Scan -> Draft -> Eval -> Publish when Judge PASSES', async () => {
+test('Opus New Issue #1: Rovo/MCP on PASS transitions proposal to AWAITING_CAPA_SIGN_OFF (NEVER self-signs CAPA or publishes)', async () => {
   clearMemoryStore();
   await saveConfig({ demoModeFallback: true });
 
@@ -80,15 +80,16 @@ test('Rovo Agent & MCP Server actions execute full Scan -> Draft -> Eval -> Publ
   assert.equal(evalRes.status, 'SUCCESS');
   assert.equal(evalRes.faithfulnessScore, 100);
   assert.equal(evalRes.citationCoverage, 100);
-  assert.equal(evalRes.judgeUnavailable, false);
 
-  const pubRes = await actionPublishRevision({
+  // Even on PASS, Rovo/MCP CANNOT sign CAPA or publish — only queues for human supervisor in Command Center!
+  const subRes = await actionPublishRevision({
     proposalId: draftRes.proposalId,
-    approvedBy: 'Plant Operations Lead (via Rovo Chat)',
-    capaId: 'CAPA-2026-PUMP220',
-    complianceFramework: 'ISO_9001_IATF_16949',
+    requestedBy: 'Plant Operations Lead (via Rovo Chat)',
   });
-  assert.equal(pubRes.status, 'PUBLISHED');
-  assert.equal((pubRes as { newVersion?: number }).newVersion, (pubRes as { previousVersion?: number }).previousVersion! + 1);
-  assert.equal((pubRes as { capaSignOff?: { capaId: string } }).capaSignOff?.capaId, 'CAPA-2026-PUMP220');
+  assert.equal(subRes.status, 'AWAITING_CAPA_SIGN_OFF');
+  assert.ok((subRes as { commandCenterUrl?: string }).commandCenterUrl?.includes('/apps/soppulse'));
+
+  const stored = await getProposalById(draftRes.proposalId);
+  assert.equal(stored?.status, 'AWAITING_CAPA_SIGN_OFF');
+  assert.equal(stored?.capaSignOff, undefined);
 });

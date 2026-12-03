@@ -9,12 +9,16 @@ import type {
 
 const KEYS = {
   CONFIG: 'soppulse:config',
-  PROPOSALS: 'soppulse:proposals',
+  PROPOSAL_INDEX: 'soppulse:proposal-index',
+  PROPOSAL_PREFIX: 'soppulse:proposal:',
   CLUSTERS: 'soppulse:clusters',
   RUNS: 'soppulse:runs',
   AUDIT: 'soppulse:audit',
   ACTIVE_JOB: 'soppulse:active-job',
 } as const;
+
+export const MIN_FAITHFULNESS_THRESHOLD = 70;
+export const MAX_FAITHFULNESS_THRESHOLD = 100;
 
 export const DEFAULT_APP_CONFIG: AppConfig = {
   jsmProjectKey: 'SOP',
@@ -57,42 +61,98 @@ export function clearMemoryStore(): void {
   memoryStore.clear();
 }
 
+export function getProposalKvsKey(proposalId: string): string {
+  return `${KEYS.PROPOSAL_PREFIX}${proposalId}`;
+}
+
+export function validateConfigUpdate(partial: Partial<AppConfig>): Partial<AppConfig> {
+  const sanitized: Partial<AppConfig> = { ...partial };
+
+  if (sanitized.faithfulnessThreshold !== undefined) {
+    const val = Number(sanitized.faithfulnessThreshold);
+    if (!Number.isFinite(val) || val < MIN_FAITHFULNESS_THRESHOLD || val > MAX_FAITHFULNESS_THRESHOLD) {
+      throw new Error(
+        `Invalid faithfulnessThreshold (${sanitized.faithfulnessThreshold}): must be between ${MIN_FAITHFULNESS_THRESHOLD} and ${MAX_FAITHFULNESS_THRESHOLD}.`
+      );
+    }
+    sanitized.faithfulnessThreshold = Math.round(val);
+  }
+
+  if (sanitized.lookbackDays !== undefined) {
+    const days = Number(sanitized.lookbackDays);
+    if (!Number.isFinite(days) || days < 1 || days > 365) {
+      throw new Error(`Invalid lookbackDays (${sanitized.lookbackDays}): must be between 1 and 365.`);
+    }
+    sanitized.lookbackDays = Math.round(days);
+  }
+
+  if (sanitized.minClusterSize !== undefined) {
+    const minSize = Number(sanitized.minClusterSize);
+    if (!Number.isFinite(minSize) || minSize < 1 || minSize > 20) {
+      throw new Error(`Invalid minClusterSize (${sanitized.minClusterSize}): must be between 1 and 20.`);
+    }
+    sanitized.minClusterSize = Math.round(minSize);
+  }
+
+  return sanitized;
+}
+
 export async function getConfig(): Promise<AppConfig> {
   const stored = await kvsGet<Partial<AppConfig>>(KEYS.CONFIG);
   return { ...DEFAULT_APP_CONFIG, ...(stored ?? {}) };
 }
 
 export async function saveConfig(partial: Partial<AppConfig>): Promise<AppConfig> {
-  const merged = { ...(await getConfig()), ...partial };
+  const validated = validateConfigUpdate(partial);
+  const merged = { ...(await getConfig()), ...validated };
   await kvsSet(KEYS.CONFIG, merged);
   return merged;
 }
 
+async function getProposalIndex(): Promise<string[]> {
+  return (await kvsGet<string[]>(KEYS.PROPOSAL_INDEX)) ?? [];
+}
+
+async function saveProposalIndex(ids: string[]): Promise<void> {
+  const deduped = Array.from(new Set(ids)).slice(0, 50);
+  await kvsSet(KEYS.PROPOSAL_INDEX, deduped);
+}
+
+/**
+ * Per-proposal KVS storage (eliminates 240KB single-key overflow and parallel worker clobbering):
+ * - Index stored under `soppulse:proposal-index` (string[])
+ * - Each proposal stored independently under `soppulse:proposal:<proposalId>`
+ */
 export async function getProposals(): Promise<SopProposal[]> {
-  return (await kvsGet<SopProposal[]>(KEYS.PROPOSALS)) ?? [];
+  const ids = await getProposalIndex();
+  if (ids.length === 0) return [];
+
+  const fetched = await Promise.all(
+    ids.map((id) => kvsGet<SopProposal>(getProposalKvsKey(id)))
+  );
+  return fetched.filter((p): p is SopProposal => Boolean(p));
 }
 
 export async function getProposalById(proposalId: string): Promise<SopProposal | undefined> {
-  const all = await getProposals();
-  return all.find((p) => p.proposalId === proposalId);
+  return await kvsGet<SopProposal>(getProposalKvsKey(proposalId));
 }
 
 export async function upsertProposal(proposal: SopProposal): Promise<SopProposal[]> {
-  const all = await getProposals();
-  const idx = all.findIndex(
-    (p) => p.proposalId === proposal.proposalId || p.clusterId === proposal.clusterId
-  );
-  if (idx >= 0) {
-    all[idx] = proposal;
-  } else {
-    all.unshift(proposal);
-  }
-  await kvsSet(KEYS.PROPOSALS, all.slice(0, 50));
-  return all;
+  // Write the individual proposal under its own isolated key first
+  await kvsSet(getProposalKvsKey(proposal.proposalId), proposal);
+
+  // Update lightweight ID index without overwriting sibling proposal bodies
+  const existingIds = await getProposalIndex();
+  const nextIds = [proposal.proposalId, ...existingIds.filter((id) => id !== proposal.proposalId)];
+  await saveProposalIndex(nextIds);
+
+  return await getProposals();
 }
 
 export async function saveProposals(proposals: SopProposal[]): Promise<void> {
-  await kvsSet(KEYS.PROPOSALS, proposals.slice(0, 50));
+  const limited = proposals.slice(0, 50);
+  await Promise.all(limited.map((p) => kvsSet(getProposalKvsKey(p.proposalId), p)));
+  await saveProposalIndex(limited.map((p) => p.proposalId));
 }
 
 export async function getClusters(): Promise<IncidentCluster[]> {

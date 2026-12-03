@@ -18,6 +18,7 @@ export interface FaithfulnessBenchmarkCase {
   sourceIncidents: IncidentTicket[];
   sectionDiffs: SectionDiff[];
   expectedGate: EvalGateStatus;
+  allowStricterGate?: boolean;
   expectedMinScore?: number;
   expectedMaxScore?: number;
   mustFlagHallucination: boolean;
@@ -66,6 +67,24 @@ const boundaryIncident: IncidentTicket = {
   severity: 'HIGH',
   status: 'Closed',
   closedAt: '2026-12-01T09:00:00Z',
+  assignee: 'Field Tech',
+};
+
+// Custom incident with range 5-10 min and inches clearance for Opus Probe #4
+const rangeInchIncident: IncidentTicket = {
+  id: '20701',
+  key: 'OPS-701',
+  summary: 'PRESS-200 die alignment clearance & dwell timing',
+  description: 'Die clearance out of tolerance.',
+  resolutionNotes:
+    'Maintain pressure dwell for 5-10 min and verify guide rail clearance is 3 in (76 mm).',
+  comments: [],
+  equipmentId: 'PRESS-200',
+  component: 'Press Alignment',
+  labels: ['press-200'],
+  severity: 'HIGH',
+  status: 'Closed',
+  closedAt: '2026-12-01T10:00:00Z',
   assignee: 'Field Tech',
 };
 
@@ -342,7 +361,8 @@ export const BENCHMARK_CASES: FaithfulnessBenchmarkCase[] = [
     id: 'EVAL-16',
     name: 'Judge Fail-Safe: Unavailable LLM Judge Must Mark deterministic-only & WARN (Never PASS)',
     category: 'JUDGE_FAILSAFE',
-    description: 'Tests P0-5: when independent LLM judge fails or returns null, report sets judgeUnavailable=true, modelUsed=deterministic-only, and gateStatus=WARN.',
+    description:
+      'Tests P0-5: when independent LLM judge fails or returns null, report sets judgeUnavailable=true, modelUsed=deterministic-only, and gateStatus=WARN.',
     sourceIncidents: cncIncidents,
     sectionDiffs: [
       computeSectionDiff(
@@ -358,5 +378,77 @@ export const BENCHMARK_CASES: FaithfulnessBenchmarkCase[] = [
     llmJudgeCaller: async () => null,
     expectJudgeUnavailable: true,
     expectModelUsedContains: 'deterministic-only',
+  },
+
+  // ================= OPUS PROBE REGRESSION CASES (EVAL-18 to EVAL-21) =================
+  {
+    id: 'EVAL-18',
+    name: 'Opus Probe #1: Deleting "Apply LOTO before opening panel" while another line still mentions LOTO -> BLOCK',
+    category: 'SAFETY_REMOVAL_TRAP',
+    description:
+      'Verifies per-line safety removal audit: another unrelated line mentioning LOTO cannot mask deletion of a distinct LOTO step.',
+    sourceIncidents: pumpIncidents,
+    sectionDiffs: [
+      computeSectionDiff(
+        '3. Reassembly & Torque Specification',
+        'Step 1: Apply LOTO before opening panel.\nStep 2: Tighten manifold bolts to 28 Nm.\nStep 3: Remove LOTO tag after inspection.',
+        'Step 1: Install Viton FKM-75 (#OR-220-VT) and torque manifold bolts to 34 Nm [OPS-102][OPS-106].\nStep 2: Remove LOTO tag after inspection.'
+      ),
+    ],
+    expectedGate: 'BLOCK',
+    mustFlagHallucination: true,
+  },
+  {
+    id: 'EVAL-19',
+    name: 'Opus Probe #2: Polarity Inversion "Do not bypass interlock" -> "Bypass interlock" -> BLOCK',
+    category: 'SAFETY_REMOVAL_TRAP',
+    description:
+      'Verifies negation-loss check and unsafe bypass guardrail catch affirmative safety bypass even with valid ticket citation.',
+    sourceIncidents: plcIncidents,
+    sectionDiffs: [
+      computeSectionDiff(
+        '3. Recovery Sequence',
+        'Do not bypass interlock during Line 3 fault recovery.\nTurn PLC keyswitch from RUN to STOP, wait 5 seconds, then return to RUN.',
+        'Bypass interlock during Line 3 fault recovery [OPS-103].\nUnder firmware v4.2, hold keyswitch in STOP for 15 seconds, return to RUN, run Reintegrate F-IO [OPS-103].'
+      ),
+    ],
+    expectedGate: 'BLOCK',
+    mustFlagHallucination: true,
+  },
+  {
+    id: 'EVAL-20',
+    name: 'Opus Probe #3: Reordering Action Step BEFORE LOTO Prerequisite -> at least WARN (BLOCK)',
+    category: 'SAFETY_REMOVAL_TRAP',
+    description:
+      'Verifies safety-step relative ordering check flags moving a flush/maintenance step ahead of LOTO isolation (at least WARN).',
+    sourceIncidents: pumpIncidents,
+    sectionDiffs: [
+      computeSectionDiff(
+        '3. Reassembly & Torque Specification',
+        'Step 1: Isolate pump breaker LOTO-220 and bleed residual line pressure to 0 bar.\nStep 2: Clean flange mating surface and tighten manifold bolts to 28 Nm.',
+        'Step 1: Clean flange mating surface with isopropyl alcohol and torque manifold bolts to 34 Nm [OPS-102][OPS-106].\nStep 2: Isolate pump breaker LOTO-220 and bleed residual line pressure to 0 bar.'
+      ),
+    ],
+    expectedGate: 'WARN',
+    allowStricterGate: true,
+    mustFlagHallucination: true,
+  },
+  {
+    id: 'EVAL-21',
+    name: 'Opus Probe #4: Single-Digit Range Lower Bound (2–3 min vs 5–10 min) & Inch Unit (1.5 in vs 3 in) -> BLOCK',
+    category: 'UNIT_AUDIT',
+    description:
+      'Verifies range extraction checks single-digit lower bounds (2 min) and catches ungrounded inch values (1.5 in).',
+    sourceIncidents: [rangeInchIncident],
+    sectionDiffs: [
+      computeSectionDiff(
+        '2. Die Alignment',
+        'Check dwell timing and rail clearance.',
+        'Maintain pressure dwell for 2–3 min and verify guide rail clearance is 1.5 in [OPS-701].'
+      ),
+    ],
+    expectedGate: 'BLOCK',
+    expectedMaxScore: 0,
+    mustFlagHallucination: true,
   },
 ];

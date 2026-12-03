@@ -35,7 +35,12 @@ import {
 } from './confluenceService';
 import { computeSectionDiff } from './diffService';
 import { evaluateSopDraftFaithfulness, type LlmJudgeCaller } from './evalService';
-import { fetchClosedJsmIncidents, fetchIncidentByKey } from './jsmService';
+import {
+  fetchClosedJsmIncidents,
+  fetchIncidentByKey,
+  postCapaClosureCommentsToJsm,
+  type JsmCommentClient,
+} from './jsmService';
 import { generateSopRevisionDraft } from './sopHealerService';
 
 export class EvalGateRejectedError extends Error {
@@ -51,9 +56,44 @@ export class EvalGateRejectedError extends Error {
   }
 }
 
+export class ProposalStateError extends Error {
+  public readonly code = 'INVALID_PROPOSAL_STATE';
+  public readonly currentStatus: string;
+
+  constructor(proposalId: string, currentStatus: string, message: string) {
+    super(message);
+    this.name = 'ProposalStateError';
+    this.currentStatus = currentStatus;
+  }
+}
+
 export function buildCommandCenterUrl(spaceKey: string, proposalId?: string): string {
   const base = `/wiki/spaces/${encodeURIComponent(spaceKey)}/apps/soppulse`;
   return proposalId ? `${base}?proposalId=${encodeURIComponent(proposalId)}` : base;
+}
+
+/**
+ * Bounded concurrency worker pool (prevents unbounded Promise.all bursts against @forge/llm & REST APIs).
+ */
+export async function runWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  worker: (item: T, index: number) => Promise<R>
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  const maxWorkers = Math.max(1, Math.min(limit, items.length));
+  let cursor = 0;
+
+  const runners = Array.from({ length: maxWorkers }, async () => {
+    while (cursor < items.length) {
+      const idx = cursor++;
+      results[idx] = await worker(items[idx], idx);
+    }
+  });
+
+  await Promise.all(runners);
+  return results;
 }
 
 export async function runFullDriftScan(params: {
@@ -64,6 +104,7 @@ export async function runFullDriftScan(params: {
   actor?: string;
   jobId?: string;
   llmJudgeCaller?: LlmJudgeCaller;
+  concurrency?: number;
 }): Promise<{
   run: ScanRunRecord;
   clusters: IncidentCluster[];
@@ -142,47 +183,48 @@ export async function runFullDriftScan(params: {
     await updateJob(
       'DRAFTING_WITH_HAIKU',
       50,
-      `Parallel drafting ${clusters.length} SOP revisions with Claude Haiku 5.5...`,
+      `Drafting ${clusters.length} SOP revisions (bounded concurrency = ${params.concurrency ?? 3}) with Claude Haiku 5.5...`,
       { incidentsScanned: jsmRes.incidents.length, clustersFound: clusters.length }
     );
 
     let evaluatedCount = 0;
-    const processed = await Promise.all(
-      clusters.map(async (cluster) => {
-        const existing = existingByCluster.get(cluster.clusterId);
-        if (existing && existing.status === 'PUBLISHED') {
-          evaluatedCount++;
-          return existing;
-        }
-
-        const sop = confRes.sops.find((s) => s.pageId === cluster.matchedSopPageId);
-        if (!sop) return null;
-
-        const proposal = await buildEvaluatedProposal(
-          cluster,
-          sop,
-          config,
-          async () => {
-            await updateJob(
-              'EVALUATING_WITH_SONNET_JUDGE',
-              Math.min(92, 65 + Math.round(((evaluatedCount + 0.5) / Math.max(1, clusters.length)) * 28)),
-              `Auditing ${cluster.equipmentId} faithfulness with Claude Sonnet 5.5 Judge...`,
-              { incidentsScanned: jsmRes.incidents.length, clustersFound: clusters.length }
-            );
-          },
-          params.llmJudgeCaller
-        );
-
+    const processed = await runWithConcurrency(clusters, params.concurrency ?? 3, async (cluster) => {
+      const existing = existingByCluster.get(cluster.clusterId);
+      if (existing && existing.status === 'PUBLISHED') {
         evaluatedCount++;
-        await updateJob(
-          'EVALUATING_WITH_SONNET_JUDGE',
-          Math.min(95, 65 + Math.round((evaluatedCount / Math.max(1, clusters.length)) * 30)),
-          `Evaluated ${evaluatedCount}/${clusters.length} SOP proposals (Claude Sonnet 5.5 Judge)...`,
-          { incidentsScanned: jsmRes.incidents.length, clustersFound: clusters.length }
-        );
-        return proposal;
-      })
-    );
+        return existing;
+      }
+
+      const sop = confRes.sops.find((s) => s.pageId === cluster.matchedSopPageId);
+      if (!sop) return null;
+
+      const proposal = await buildEvaluatedProposal(
+        cluster,
+        sop,
+        config,
+        async () => {
+          await updateJob(
+            'EVALUATING_WITH_SONNET_JUDGE',
+            Math.min(
+              92,
+              65 + Math.round(((evaluatedCount + 0.5) / Math.max(1, clusters.length)) * 28)
+            ),
+            `Auditing ${cluster.equipmentId} faithfulness with Claude Sonnet 5.5 Judge...`,
+            { incidentsScanned: jsmRes.incidents.length, clustersFound: clusters.length }
+          );
+        },
+        params.llmJudgeCaller
+      );
+
+      evaluatedCount++;
+      await updateJob(
+        'EVALUATING_WITH_SONNET_JUDGE',
+        Math.min(95, 65 + Math.round((evaluatedCount / Math.max(1, clusters.length)) * 30)),
+        `Evaluated ${evaluatedCount}/${clusters.length} SOP proposals (Claude Sonnet 5.5 Judge)...`,
+        { incidentsScanned: jsmRes.incidents.length, clustersFound: clusters.length }
+      );
+      return proposal;
+    });
 
     const updatedProposals: SopProposal[] = processed.filter(
       (p): p is SopProposal => p !== null
@@ -194,7 +236,9 @@ export async function runFullDriftScan(params: {
     run.completedAt = new Date().toISOString();
     run.incidentsScanned = jsmRes.incidents.length;
     run.clustersFound = clusters.length;
-    run.proposalsCreated = updatedProposals.filter((p) => p.status === 'PENDING_REVIEW').length;
+    run.proposalsCreated = updatedProposals.filter(
+      (p) => p.status === 'PENDING_REVIEW' || p.status === 'AWAITING_CAPA_SIGN_OFF'
+    ).length;
     await recordScanRun(run);
 
     await updateJob(
@@ -286,9 +330,6 @@ export async function buildEvaluatedProposal(
   };
 }
 
-/**
- * Generates or refreshes a proposal for a specific cluster ID or single JSM issue key.
- */
 export async function generateProposalForTarget(params: {
   clusterIdOrIssueKey: string;
   sopPageId?: string;
@@ -300,7 +341,6 @@ export async function generateProposalForTarget(params: {
     demoModeFallback: config.demoModeFallback,
   });
 
-  // Check if target matches an existing cluster
   let clusters = await getClusters();
   if (clusters.length === 0) {
     const { incidents } = await fetchClosedJsmIncidents({
@@ -319,13 +359,14 @@ export async function generateProposalForTarget(params: {
       c.incidentKeys.some((k) => k.toLowerCase() === params.clusterIdOrIssueKey.toLowerCase())
   );
 
-  // If user passed an individual JSM ticket not yet clustered, create a single-ticket cluster
   if (!targetCluster) {
     const incident = await fetchIncidentByKey(params.clusterIdOrIssueKey, {
       demoModeFallback: config.demoModeFallback,
     });
     if (!incident) {
-      throw new Error(`No incident cluster or JSM issue found matching "${params.clusterIdOrIssueKey}"`);
+      throw new Error(
+        `No incident cluster or JSM issue found matching "${params.clusterIdOrIssueKey}"`
+      );
     }
 
     const bestSop =
@@ -382,9 +423,6 @@ export async function generateProposalForTarget(params: {
   return proposal;
 }
 
-/**
- * Re-runs Claim-Level Faithfulness Evaluation on an existing proposal.
- */
 export async function reEvaluateProposal(
   proposalId: string,
   llmJudgeCaller?: LlmJudgeCaller
@@ -421,21 +459,24 @@ export async function reEvaluateProposal(
   return updated;
 }
 
-/**
- * Human-in-the-Loop Inline Section Edit: allows an operations supervisor to refine a proposed
- * SOP section right inside the Diff Workbench, immediately recomputes the section diff and
- * re-runs the Faithfulness Eval Gate (Claude Sonnet 5.5 Judge + deterministic guardrail).
- */
 export async function updateProposalSectionText(params: {
   proposalId: string;
   sectionHeading: string;
   proposedText: string;
   editedBy?: string;
+  editorAccountId?: string;
   llmJudgeCaller?: LlmJudgeCaller;
 }): Promise<SopProposal> {
   const proposal = await getProposalById(params.proposalId);
   if (!proposal) {
     throw new Error(`Proposal "${params.proposalId}" not found`);
+  }
+  if (proposal.status === 'PUBLISHED' || proposal.status === 'REJECTED') {
+    throw new ProposalStateError(
+      proposal.proposalId,
+      proposal.status,
+      `Cannot edit proposal "${proposal.proposalId}" because its status is ${proposal.status}.`
+    );
   }
 
   const config = await getConfig();
@@ -482,6 +523,7 @@ export async function updateProposalSectionText(params: {
   await appendAuditEntry({
     action: 'EVAL_COMPLETED',
     actor: params.editedBy ?? 'Operations Supervisor (Inline Edit)',
+    actorAccountId: params.editorAccountId,
     proposalId: updated.proposalId,
     sopPageId: updated.sopPageId,
     sopTitle: updated.sopTitle,
@@ -492,11 +534,73 @@ export async function updateProposalSectionText(params: {
 }
 
 /**
- * One-Click Controlled CAPA Supervisor Publish:
- * - P0-1: Rovo/MCP channel (`ROVO_MCP`) rejects BOTH `BLOCK` and `WARN` unconditionally (no override)
- *   and returns a Command Center link for human review. UI channel (`UI`) only allows `forceOverride`
- *   when backed by an authenticated Atlassian user identity (`actorAccountId`).
- * - P1-8: Enforces optimistic concurrency (`SOP_VERSION_CONFLICT`) before writing to Confluence.
+ * Rovo/MCP Submission Path (Opus New Issue #1):
+ * AI agents can NEVER sign CAPA or directly publish to Confluence.
+ * They can ONLY submit a PASS proposal into `AWAITING_CAPA_SIGN_OFF` and hand the supervisor
+ * the direct Command Center URL for human electronic sign-off.
+ */
+export async function submitProposalForSupervisorApproval(params: {
+  proposalId: string;
+  requestedBy?: string;
+}): Promise<{ proposal: SopProposal; commandCenterUrl: string }> {
+  const proposal = await getProposalById(params.proposalId);
+  if (!proposal) {
+    throw new Error(`Proposal "${params.proposalId}" not found`);
+  }
+
+  if (proposal.status === 'REJECTED' || proposal.status === 'PUBLISHED') {
+    throw new ProposalStateError(
+      proposal.proposalId,
+      proposal.status,
+      `Cannot submit proposal "${proposal.proposalId}" for approval because its status is ${proposal.status}.`
+    );
+  }
+
+  const config = await getConfig();
+  const commandCenterUrl = buildCommandCenterUrl(config.confluenceSpaceKey, proposal.proposalId);
+  const gateStatus = proposal.faithfulness.gateStatus;
+
+  if (gateStatus === 'BLOCK' || gateStatus === 'WARN') {
+    throw new EvalGateRejectedError(
+      `Submission refused because Faithfulness Eval Gate is ${gateStatus} (${proposal.faithfulness.faithfulnessScore}%${proposal.faithfulness.judgeUnavailable ? ', deterministic-only' : ''}). 请到 Command Center 人工审核: ${commandCenterUrl}`,
+      gateStatus,
+      commandCenterUrl
+    );
+  }
+
+  const now = new Date().toISOString();
+  const requester = params.requestedBy?.trim() || 'SOPPulse Rovo/MCP Agent';
+  const updated: SopProposal = {
+    ...proposal,
+    status: 'AWAITING_CAPA_SIGN_OFF',
+    approvalRequestedAt: now,
+    approvalRequestedBy: requester,
+    updatedAt: now,
+  };
+  await upsertProposal(updated);
+
+  await appendAuditEntry({
+    action: 'APPROVAL_REQUESTED',
+    actor: requester,
+    proposalId: updated.proposalId,
+    sopPageId: updated.sopPageId,
+    sopTitle: updated.sopTitle,
+    details: `Submitted faithfulness-verified draft (${updated.faithfulness.faithfulnessScore}% PASS) for human CAPA electronic sign-off in Command Center.`,
+  });
+
+  return { proposal: updated, commandCenterUrl };
+}
+
+/**
+ * Controlled CAPA Electronic Sign-off & Publish:
+ * - New Issue #3: `channel` defaults to `'ROVO_MCP'` (strictest path) — callers MUST explicitly
+ *   pass `channel: 'UI'` AND an authenticated `actorAccountId`.
+ * - New Issue #1: `ROVO_MCP` channel is unconditionally prohibited from signing CAPA or publishing.
+ * - New Issue #2: Rejects `REJECTED` or already `PUBLISHED` proposals.
+ * - P1-7: Records verified `actorAccountId` in `CapaSignOff`, Confluence Audit Trail, and Audit Log;
+ *   calls Confluence & JSM using `api.asUser()`.
+ * - P1-8: Enforces `SOP_VERSION_CONFLICT` optimistic concurrency check.
+ * - Bidirectional CAPA: Posts closure audit comments back to linked JSM incident tickets.
  */
 export async function approveAndPublishProposal(params: {
   proposalId: string;
@@ -509,48 +613,61 @@ export async function approveAndPublishProposal(params: {
   verificationAttestation?: boolean;
   forceOverride?: boolean;
   confluenceClient?: ConfluencePublishClient;
-}): Promise<{ proposal: SopProposal; publishedToCloud: boolean }> {
+  jsmCommentClient?: JsmCommentClient;
+}): Promise<{ proposal: SopProposal; publishedToCloud: boolean; jsmBacklinksPosted: number }> {
   const proposal = await getProposalById(params.proposalId);
   if (!proposal) {
     throw new Error(`Proposal "${params.proposalId}" not found`);
   }
 
   const config = await getConfig();
-  const channel = params.channel ?? 'UI';
-  const gateStatus = proposal.faithfulness.gateStatus;
   const commandCenterUrl = buildCommandCenterUrl(config.confluenceSpaceKey, proposal.proposalId);
 
-  // P0-1: Strict non-bypassable gate for Rovo/MCP agents
-  if (channel === 'ROVO_MCP') {
-    if (params.forceOverride) {
-      throw new EvalGateRejectedError(
-        `Rovo/MCP channel is not permitted to override the Faithfulness Eval Gate. 请到 Command Center 人工审核: ${commandCenterUrl}`,
-        gateStatus,
-        commandCenterUrl
-      );
-    }
-    if (gateStatus === 'BLOCK' || gateStatus === 'WARN') {
-      throw new EvalGateRejectedError(
-        `Publish refused for Rovo/MCP because Faithfulness Eval Gate is ${gateStatus} (${proposal.faithfulness.faithfulnessScore}%${proposal.faithfulness.judgeUnavailable ? ', deterministic-only' : ''}). 请到 Command Center 人工审核: ${commandCenterUrl}`,
-        gateStatus,
-        commandCenterUrl
-      );
-    }
-  } else {
-    // UI channel: BLOCK requires explicit forceOverride AND a valid authenticated user identity
-    const hasAuthenticatedUser = Boolean(params.actorAccountId?.trim());
-    if (gateStatus === 'BLOCK') {
-      if (!params.forceOverride || !hasAuthenticatedUser) {
-        throw new EvalGateRejectedError(
-          `Publish blocked by Faithfulness Eval Gate (${proposal.faithfulness.faithfulnessScore}%, ${proposal.faithfulness.contradictedClaims} contradicted claim(s)). Override requires an authenticated supervisor session in SOPPulse Command Center: ${commandCenterUrl}`,
-          gateStatus,
-          commandCenterUrl
-        );
-      }
-    }
+  // New Issue #3: Default to the STRICTEST channel ('ROVO_MCP'), never lenient 'UI'
+  const channel = params.channel ?? 'ROVO_MCP';
+
+  // New Issue #1: Only authenticated human UI supervisors can execute CAPA electronic sign-off & publish
+  if (channel !== 'UI') {
+    throw new EvalGateRejectedError(
+      `AI/Agent channel (${channel}) is not permitted to sign CAPA or publish directly to Confluence. 请到 Command Center 人工审核并签署 CAPA: ${commandCenterUrl}`,
+      proposal.faithfulness.gateStatus,
+      commandCenterUrl
+    );
   }
 
-  const approvedBy = params.approvedBy?.trim() || 'Operations Supervisor';
+  // New Issue #2: Strict proposal state check — never publish REJECTED or already PUBLISHED proposals
+  if (proposal.status === 'REJECTED' || proposal.status === 'PUBLISHED') {
+    throw new ProposalStateError(
+      proposal.proposalId,
+      proposal.status,
+      `Cannot publish proposal "${proposal.proposalId}" because its status is ${proposal.status}.`
+    );
+  }
+
+  // P1-7: Authenticated Atlassian accountId is mandatory for controlled CAPA sign-off
+  const actorAccountId = params.actorAccountId?.trim();
+  if (!actorAccountId) {
+    throw new EvalGateRejectedError(
+      `Controlled CAPA electronic sign-off requires an authenticated Atlassian user accountId. 请在 Command Center 登录后签署: ${commandCenterUrl}`,
+      proposal.faithfulness.gateStatus,
+      commandCenterUrl
+    );
+  }
+
+  const gateStatus = proposal.faithfulness.gateStatus;
+  if (gateStatus === 'BLOCK' && !params.forceOverride) {
+    throw new EvalGateRejectedError(
+      `Publish blocked by Faithfulness Eval Gate (${proposal.faithfulness.faithfulnessScore}%, ${proposal.faithfulness.contradictedClaims} contradicted claim(s)). Resolve flagged claims or explicitly override as an authenticated supervisor in Command Center: ${commandCenterUrl}`,
+      gateStatus,
+      commandCenterUrl
+    );
+  }
+
+  if (!params.verificationAttestation) {
+    throw new Error('Controlled CAPA electronic sign-off requires explicit verificationAttestation=true.');
+  }
+
+  const approvedBy = params.approvedBy?.trim() || 'Authenticated Supervisor';
   const approverRole = params.approverRole?.trim() || 'Plant Reliability & QA Lead';
   const publishedAt = new Date().toISOString();
   const defaultCapaId = `CAPA-2026-${proposal.equipmentId.replace(/[^A-Z0-9]/gi, '').slice(0, 8).toUpperCase()}`;
@@ -561,12 +678,12 @@ export async function approveAndPublishProposal(params: {
     capaId,
     framework,
     approverName: approvedBy,
+    approverAccountId: actorAccountId,
     approverRole,
-    verificationAttestation: params.verificationAttestation ?? true,
+    verificationAttestation: true,
     signedAt: publishedAt,
   };
 
-  // Rebuild final Storage HTML with actual CAPA sign-off metadata in the Audit Trail
   const { sops } = await fetchConfluenceSops(config.confluenceSpaceKey, {
     demoModeFallback: config.demoModeFallback,
   });
@@ -583,6 +700,7 @@ export async function approveAndPublishProposal(params: {
         faithfulnessScore: proposal.faithfulness.faithfulnessScore,
         sourceIncidentKeys: proposal.sourceIncidents.map((i) => i.key),
         approvedBy,
+        approverAccountId: actorAccountId,
         approverRole,
         publishedAt,
       })
@@ -593,9 +711,23 @@ export async function approveAndPublishProposal(params: {
     title: proposal.sopTitle,
     newStorageHtml: finalHtml,
     currentVersion: proposal.sopCurrentVersion,
-    versionMessage: `SOPPulse Controlled CAPA (${capaSignOff.capaId} | ${capaSignOff.framework}): Faithfulness ${proposal.faithfulness.faithfulnessScore}% | Signed: ${approvedBy} | Sources: ${proposal.sourceIncidents.map((i) => i.key).join(', ')}`,
+    versionMessage: `SOPPulse Controlled CAPA (${capaSignOff.capaId} | ${capaSignOff.framework}): Faithfulness ${proposal.faithfulness.faithfulnessScore}% | Signed: ${approvedBy} [${actorAccountId}] | Sources: ${proposal.sourceIncidents.map((i) => i.key).join(', ')}`,
     demoModeFallback: config.demoModeFallback,
+    useAsUser: true,
     client: params.confluenceClient,
+  });
+
+  // Bidirectional CAPA Traceability: Post closure audit comment back to linked JSM tickets
+  const jsmBacklinkRes = await postCapaClosureCommentsToJsm({
+    incidentKeys: proposal.sourceIncidents.map((i) => i.key),
+    capaSignOff,
+    sopTitle: proposal.sopTitle,
+    sopNewVersion: publishRes.newVersion,
+    sopWebUrl: proposal.sopWebUrl,
+    faithfulnessScore: proposal.faithfulness.faithfulnessScore,
+    demoModeFallback: config.demoModeFallback,
+    useAsUser: true,
+    client: params.jsmCommentClient,
   });
 
   const updated: SopProposal = {
@@ -605,6 +737,7 @@ export async function approveAndPublishProposal(params: {
     publishedAt,
     publishedBy: approvedBy,
     capaSignOff,
+    jsmBacklinksPosted: jsmBacklinkRes.postedCount,
     proposedStorageHtml: finalHtml,
     updatedAt: publishedAt,
   };
@@ -613,19 +746,25 @@ export async function approveAndPublishProposal(params: {
   await appendAuditEntry({
     action: 'SOP_PUBLISHED',
     actor: `${approvedBy} (${approverRole})`,
+    actorAccountId,
     proposalId: updated.proposalId,
     sopPageId: updated.sopPageId,
     sopTitle: updated.sopTitle,
-    details: `[${capaSignOff.capaId} • ${capaSignOff.framework}] Published ${updated.sopTitle} v${publishRes.newVersion} (${publishRes.publishedToCloud ? 'Confluence Cloud' : 'Sandbox'}) | Faithfulness ${updated.faithfulness.faithfulnessScore}%.`,
+    details: `[${capaSignOff.capaId} • ${capaSignOff.framework}] Published ${updated.sopTitle} v${publishRes.newVersion} (accountId=${actorAccountId}, JSM backlinks=${jsmBacklinkRes.postedCount}/${proposal.sourceIncidents.length}, Faithfulness=${updated.faithfulness.faithfulnessScore}%).`,
   });
 
-  return { proposal: updated, publishedToCloud: publishRes.publishedToCloud };
+  return {
+    proposal: updated,
+    publishedToCloud: publishRes.publishedToCloud,
+    jsmBacklinksPosted: jsmBacklinkRes.postedCount,
+  };
 }
 
 export async function rejectProposal(params: {
   proposalId: string;
   reason?: string;
   rejectedBy?: string;
+  actorAccountId?: string;
 }): Promise<SopProposal> {
   const proposal = await getProposalById(params.proposalId);
   if (!proposal) {
@@ -643,6 +782,7 @@ export async function rejectProposal(params: {
   await appendAuditEntry({
     action: 'DRAFT_REJECTED',
     actor: params.rejectedBy ?? 'Operations Supervisor',
+    actorAccountId: params.actorAccountId,
     proposalId: updated.proposalId,
     sopPageId: updated.sopPageId,
     sopTitle: updated.sopTitle,
@@ -652,14 +792,11 @@ export async function rejectProposal(params: {
   return updated;
 }
 
-/**
- * Returns full Command Center dashboard state (auto-runs initial scan if store is empty).
- */
 export async function getDashboardSnapshot(): Promise<DashboardSnapshot> {
   const config = await getConfig();
   let proposals = await getProposals();
   let clusters = await getClusters();
-  let dataSource: 'LIVE_ATLASSIAN' | 'DEMO_SANDBOX' = 'DEMO_SANDBOX';
+  let dataSource: 'LIVE_ATLASSIAN' | 'DEMO_SANDBOX' = 'LIVE_ATLASSIAN';
 
   const confRes = await fetchConfluenceSops(config.confluenceSpaceKey, {
     demoModeFallback: config.demoModeFallback,
@@ -680,7 +817,9 @@ export async function getDashboardSnapshot(): Promise<DashboardSnapshot> {
   const auditLog = await getAuditLog();
   const activeJob = await getActiveScanJob();
 
-  const activeDriftAlerts = proposals.filter((p) => p.status === 'PENDING_REVIEW').length;
+  const activeDriftAlerts = proposals.filter(
+    (p) => p.status === 'PENDING_REVIEW' || p.status === 'AWAITING_CAPA_SIGN_OFF'
+  ).length;
   const publishedHeals = proposals.filter((p) => p.status === 'PUBLISHED').length;
   const meanFaithfulnessScore =
     proposals.length > 0
@@ -688,7 +827,7 @@ export async function getDashboardSnapshot(): Promise<DashboardSnapshot> {
           proposals.reduce((sum, p) => sum + p.faithfulness.faithfulnessScore, 0) / proposals.length
         )
       : 100;
-  const incidentsAnalyzed = recentRuns[0]?.incidentsScanned ?? 18;
+  const incidentsAnalyzed = recentRuns[0]?.incidentsScanned ?? 0;
   const estimatedHoursSaved = Number(
     (proposals.reduce((sum, p) => sum + p.sourceIncidents.length, 0) * 1.4).toFixed(1)
   );
@@ -712,9 +851,6 @@ export async function getDashboardSnapshot(): Promise<DashboardSnapshot> {
   };
 }
 
-/**
- * Returns contextual SOP drift info for a single JSM issue (used by JSM Issue Panel).
- */
 export async function getIssueDriftContext(issueKey: string): Promise<{
   incident: IncidentTicket | null;
   matchedSop: SopDocument | null;

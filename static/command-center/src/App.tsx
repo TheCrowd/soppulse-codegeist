@@ -43,8 +43,13 @@ function severityPillClass(severity: SeverityLevel): string {
 
 function statusPillClass(status: ProposalStatus): string {
   if (status === 'PUBLISHED') return 'pill pill-success';
+  if (status === 'AWAITING_CAPA_SIGN_OFF') return 'pill pill-purple';
   if (status === 'REJECTED') return 'pill pill-neutral';
   return 'pill pill-brand';
+}
+
+function isActionableStatus(status: ProposalStatus): boolean {
+  return status === 'PENDING_REVIEW' || status === 'AWAITING_CAPA_SIGN_OFF';
 }
 
 export default function App() {
@@ -80,6 +85,9 @@ export default function App() {
   const filteredProposals = useMemo(() => {
     if (!dashboard) return [];
     if (statusFilter === 'ALL') return dashboard.proposals;
+    if (statusFilter === 'PENDING_REVIEW') {
+      return dashboard.proposals.filter((p) => isActionableStatus(p.status));
+    }
     return dashboard.proposals.filter((p) => p.status === statusFilter);
   }, [dashboard, statusFilter]);
 
@@ -288,11 +296,36 @@ export default function App() {
       {/* Top Bar */}
       <header className="topbar">
         <div className="brand-group">
-          <div className="brand-logo">SP</div>
+          <div className="brand-logo" aria-hidden="true">
+            <svg viewBox="0 0 128 128" width="36" height="36">
+              <defs>
+                <linearGradient id="spNavGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                  <stop offset="0%" stopColor="#0C66E4" />
+                  <stop offset="100%" stopColor="#5E4DB2" />
+                </linearGradient>
+              </defs>
+              <rect x="0" y="0" width="128" height="128" rx="28" fill="url(#spNavGrad)" />
+              <path
+                d="M64 22 L96 35 V64 C96 84 82 99 64 106 C46 99 32 84 32 64 V35 Z"
+                fill="rgba(255,255,255,0.14)"
+                stroke="#FFFFFF"
+                strokeWidth="5"
+                strokeLinejoin="round"
+              />
+              <polyline
+                points="38,65 51,65 57,49 65,79 72,58 77,65 90,65"
+                fill="none"
+                stroke="#7EE2B8"
+                strokeWidth="6"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          </div>
           <div>
             <h1 className="brand-title">SOPPulse Command Center</h1>
             <p className="brand-subtitle">
-              Incident → SOP Self-Healing Agent for Manufacturing &amp; Field Operations
+              Incident → SOP Self-Healing Agent for Manufacturing &amp; Regulated Field Ops
             </p>
           </div>
         </div>
@@ -333,6 +366,45 @@ export default function App() {
 
       {!dashboard ? (
         <div className="main-container">Loading SOP Health Dashboard...</div>
+      ) : dashboard.setupRequired ? (
+        <main className="main-container">
+          <section className="panel" style={{ padding: 28, maxWidth: 740, margin: '20px auto' }}>
+            <span className="pill pill-brand" style={{ marginBottom: 10 }}>
+              First-Run Workspace Setup
+            </span>
+            <h2 style={{ margin: '0 0 8px' }}>Connect Your Confluence SOP Space &amp; JSM Project</h2>
+            <p style={{ color: '#44546f', marginBottom: 14 }}>
+              SOPPulse runs strictly against live Atlassian Cloud data by default (no silent demo
+              fallback). We could not locate the configured space/project yet:
+            </p>
+            {dashboard.errorMessage && (
+              <div className="callout callout-danger" style={{ marginBottom: 16, fontSize: 12.5 }}>
+                <code>{dashboard.errorMessage}</code>
+              </div>
+            )}
+            <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => setSettingsOpen(true)}
+              >
+                Open Settings to Configure Space &amp; Project
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={busyAction !== null}
+                onClick={() =>
+                  void handleSaveConfig({
+                    demoModeFallback: true,
+                  })
+                }
+              >
+                Enable Smart Factory Demo Mode (Explicit Opt-In)
+              </button>
+            </div>
+          </section>
+        </main>
       ) : (
         <main className="main-container">
           {activeScanJob && (
@@ -406,10 +478,13 @@ export default function App() {
               <div className="kpi-value">{dashboard.metrics.incidentsAnalyzed}</div>
               <div className="kpi-sub">Auto-clustered by root cause</div>
             </div>
-            <div className="kpi-card">
+            <div
+              className="kpi-card"
+              title="Conservative estimate: 1.4h average MTTR saved per recurring field incident once updated SOP eliminates repeat troubleshooting."
+            >
               <div className="kpi-label">Est. Downtime Prevented</div>
               <div className="kpi-value">{dashboard.metrics.estimatedHoursSaved}h</div>
-              <div className="kpi-sub">Projected MTTR reduction</div>
+              <div className="kpi-sub">Formula: 1.4h avg MTTR × clustered tickets</div>
             </div>
           </section>
 
@@ -458,11 +533,13 @@ export default function App() {
                     <div className="proposal-item-top">
                       <span className={severityPillClass(p.severity)}>{p.severity}</span>
                       <span className={statusPillClass(p.status)}>
-                        {p.status === 'PENDING_REVIEW'
-                          ? 'Needs Review'
-                          : p.status === 'PUBLISHED'
-                            ? `Published v${p.sopNewVersion ?? p.sopCurrentVersion + 1}`
-                            : 'Dismissed'}
+                        {p.status === 'AWAITING_CAPA_SIGN_OFF'
+                          ? 'Awaiting CAPA Sign-off'
+                          : p.status === 'PENDING_REVIEW'
+                            ? 'Needs Review'
+                            : p.status === 'PUBLISHED'
+                              ? `Published v${p.sopNewVersion ?? p.sopCurrentVersion + 1}`
+                              : 'Dismissed'}
                       </span>
                     </div>
                     <div className="proposal-item-title">{p.sopTitle}</div>
@@ -512,7 +589,7 @@ export default function App() {
                     >
                       Ask Rovo Agent
                     </button>
-                    {selectedProposal.status === 'PENDING_REVIEW' ? (
+                    {isActionableStatus(selectedProposal.status) ? (
                       <>
                         <button
                           type="button"
@@ -540,11 +617,24 @@ export default function App() {
                         </button>
                       </>
                     ) : selectedProposal.status === 'PUBLISHED' ? (
-                      <span className="pill pill-success" style={{ padding: '7px 14px', fontSize: 12 }}>
-                        {selectedProposal.capaSignOff
-                          ? `${selectedProposal.capaSignOff.capaId} • v${selectedProposal.sopNewVersion} signed by ${selectedProposal.capaSignOff.approverName}`
-                          : `Published v${selectedProposal.sopNewVersion} by ${selectedProposal.publishedBy}`}
-                      </span>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                        <span className="pill pill-success" style={{ padding: '7px 14px', fontSize: 12 }}>
+                          {selectedProposal.capaSignOff
+                            ? `${selectedProposal.capaSignOff.capaId} • v${selectedProposal.sopNewVersion} signed by ${selectedProposal.capaSignOff.approverName}${selectedProposal.capaSignOff.approverAccountId ? ` [${selectedProposal.capaSignOff.approverAccountId.slice(0, 12)}…]` : ''}`
+                            : `Published v${selectedProposal.sopNewVersion} by ${selectedProposal.publishedBy}`}
+                        </span>
+                        {selectedProposal.sopWebUrl && (
+                          <a
+                            href={selectedProposal.sopWebUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="btn btn-secondary"
+                            style={{ textDecoration: 'none', padding: '6px 12px', fontSize: 12 }}
+                          >
+                            Open Published SOP ↗
+                          </a>
+                        )}
+                      </div>
                     ) : (
                       <span className="pill pill-neutral">Dismissed</span>
                     )}
@@ -605,7 +695,7 @@ export default function App() {
                         <DiffViewer
                           sectionDiffs={selectedProposal.sectionDiffs}
                           sourceIncidents={selectedProposal.sourceIncidents}
-                          editable={selectedProposal.status === 'PENDING_REVIEW'}
+                          editable={isActionableStatus(selectedProposal.status)}
                           savingEdit={busyAction === 'edit'}
                           onSaveSectionEdit={(heading, text) =>
                             handleSaveSectionEdit(selectedProposal.proposalId, heading, text)

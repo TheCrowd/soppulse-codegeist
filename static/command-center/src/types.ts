@@ -1,5 +1,9 @@
 export type SeverityLevel = 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW';
-export type ProposalStatus = 'PENDING_REVIEW' | 'PUBLISHED' | 'REJECTED';
+export type ProposalStatus =
+  | 'PENDING_REVIEW'
+  | 'AWAITING_CAPA_SIGN_OFF'
+  | 'PUBLISHED'
+  | 'REJECTED';
 export type EvalGateStatus = 'PASS' | 'WARN' | 'BLOCK';
 export type ClaimVerdict = 'SUPPORTED' | 'PARTIALLY_SUPPORTED' | 'UNSUPPORTED' | 'CONTRADICTED';
 export type ComplianceFramework = 'ISO_9001_IATF_16949' | 'ISO_13485_FDA_CAPA' | 'GENERAL_OPS';
@@ -8,6 +12,7 @@ export interface CapaSignOff {
   capaId: string;
   framework: ComplianceFramework;
   approverName: string;
+  approverAccountId?: string;
   approverRole: string;
   verificationAttestation: boolean;
   signedAt: string;
@@ -109,7 +114,10 @@ export interface SopProposal {
   updatedAt: string;
   publishedAt?: string;
   publishedBy?: string;
+  approvalRequestedAt?: string;
+  approvalRequestedBy?: string;
   capaSignOff?: CapaSignOff;
+  jsmBacklinksPosted?: number;
   rejectionReason?: string;
   executiveSummary: string;
   driftItems: DriftItem[];
@@ -169,6 +177,8 @@ export interface SopSummary {
 }
 
 export interface DashboardSnapshot {
+  setupRequired?: boolean;
+  errorMessage?: string;
   config?: AppConfig;
   proposals: SopProposal[];
   sops?: SopSummary[];

@@ -51,28 +51,80 @@ export function storageHtmlToPlainText(html: string): string {
     .join('\n');
 }
 
-/**
- * Escapes plain text safely into Confluence Storage Format XHTML paragraphs.
- */
-export function plainTextToStorageHtml(text: string): string {
-  const escapeXml = (s: string) =>
-    s
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
-
-  return text
-    .split('\n')
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .map((line) => `<p>${escapeXml(line)}</p>`)
-    .join('\n');
+function escapeXml(s: string): string {
+  return s
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
 }
 
 /**
- * Splits a Confluence Storage Format page into ordered Heading-anchored sections
- * so we can apply surgical section-level SOP updates without corrupting unrelated macros/tables.
+ * Block-aware Storage Format serializer:
+ * Converts numbered steps ("Step 1:", "1.") into <ol><li>, bullet points ("- ", "* ") into <ul><li>,
+ * and standard paragraphs into <p>, preserving structured document formatting.
+ */
+export function plainTextToStorageHtml(text: string): string {
+  const lines = text
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+  const blocks: string[] = [];
+  let listMode: 'ol' | 'ul' | null = null;
+  let listItems: string[] = [];
+
+  const flushList = () => {
+    if (!listMode || listItems.length === 0) return;
+    blocks.push(
+      `<${listMode}>\n${listItems.map((item) => `  <li><p>${escapeXml(item)}</p></li>`).join('\n')}\n</${listMode}>`
+    );
+    listMode = null;
+    listItems = [];
+  };
+
+  for (const line of lines) {
+    const orderedMatch = line.match(/^(?:step\s+\d+\s*[:.-]|\d+[.)])\s+(.+)$/i);
+    const bulletMatch = line.match(/^[-*•]\s+(.+)$/);
+
+    if (orderedMatch) {
+      if (listMode !== 'ol') {
+        flushList();
+        listMode = 'ol';
+      }
+      listItems.push(orderedMatch[1]);
+    } else if (bulletMatch) {
+      if (listMode !== 'ul') {
+        flushList();
+        listMode = 'ul';
+      }
+      listItems.push(bulletMatch[1]);
+    } else {
+      flushList();
+      blocks.push(`<p>${escapeXml(line)}</p>`);
+    }
+  }
+  flushList();
+
+  return blocks.join('\n');
+}
+
+/**
+ * Extracts non-prose rich Confluence blocks (<table> and <ac:structured-macro>) from a section's
+ * original Storage Format HTML so patching prose NEVER destroys embedded tables or macros!
+ */
+export function extractPreservedRichBlocks(sectionHtml: string): string[] {
+  const preserved: string[] = [];
+  const blockRegex = /<(table|ac:structured-macro)\b[^>]*>[\s\S]*?<\/\1>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = blockRegex.exec(sectionHtml)) !== null) {
+    preserved.push(match[0]);
+  }
+  return preserved;
+}
+
+/**
+ * Splits a Confluence Storage Format page into ordered Heading-anchored sections.
  */
 export function parseSopSections(storageHtml: string): SopSection[] {
   const headingRegex = /<h([1-6])[^>]*>([\s\S]*?)<\/h\1>/gi;
@@ -133,8 +185,9 @@ export function parseSopSections(storageHtml: string): SopSection[] {
 }
 
 /**
- * Reconstructs Confluence Storage Format HTML after applying section-level patches
- * and appends a structured SOPPulse Controlled CAPA Audit Trail block linking all source JSM incidents.
+ * Reconstructs Confluence Storage Format HTML after applying block-preserving section patches
+ * (retaining original <table> and <ac:structured-macro> blocks verbatim + emitting <ol>/<ul> lists)
+ * and appends the SOPPulse Controlled CAPA Audit Trail macro with authenticated accountId.
  */
 export function applySectionPatchesToStorageHtml(
   sop: SopDocument,
@@ -146,14 +199,12 @@ export function applySectionPatchesToStorageHtml(
     faithfulnessScore: number;
     sourceIncidentKeys: string[];
     approvedBy: string;
+    approverAccountId?: string;
     approverRole?: string;
     publishedAt: string;
   }
 ): string {
   const parsed = sop.sections.length > 0 ? sop.sections : parseSopSections(sop.rawStorageHtml);
-  const escapeXml = (s: string) =>
-    s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-
   const rebuiltBlocks: string[] = [];
 
   for (const section of parsed) {
@@ -162,7 +213,17 @@ export function applySectionPatchesToStorageHtml(
     }
 
     const updatedPlain = updatedSectionsByHeading.get(section.heading);
-    const bodyHtml = updatedPlain ? plainTextToStorageHtml(updatedPlain) : section.html;
+    let bodyHtml: string;
+    if (updatedPlain) {
+      const preservedRich = extractPreservedRichBlocks(section.html);
+      const patchedProse = plainTextToStorageHtml(updatedPlain);
+      bodyHtml =
+        preservedRich.length > 0
+          ? `${patchedProse}\n${preservedRich.join('\n')}`
+          : patchedProse;
+    } else {
+      bodyHtml = section.html;
+    }
 
     if (section.id === 'section-preamble') {
       rebuiltBlocks.push(bodyHtml);
@@ -180,13 +241,17 @@ export function applySectionPatchesToStorageHtml(
         ? 'Standard Controlled SOP'
         : 'ISO 9001 / IATF 16949 (Manufacturing CAPA)';
 
+  const accountSuffix = auditMetadata.approverAccountId
+    ? ` [accountId: ${auditMetadata.approverAccountId}]`
+    : '';
+
   rebuiltBlocks.push('<h2>SOPPulse Revision Audit Trail (Controlled CAPA)</h2>');
   rebuiltBlocks.push(
     `<ac:structured-macro ac:name="info"><ac:rich-text-body>` +
       `<p><strong>Controlled CAPA Revision</strong> | CAPA ID: <code>${escapeXml(auditMetadata.capaId ?? 'PENDING-CAPA')}</code> | ` +
       `Standard: <strong>${escapeXml(frameworkLabel)}</strong> | Proposal: <code>${escapeXml(auditMetadata.proposalId)}</code></p>` +
       `<p><strong>Faithfulness Eval:</strong> ${auditMetadata.faithfulnessScore}% Grounded | ` +
-      `<strong>Electronic Sign-off:</strong> ${escapeXml(auditMetadata.approvedBy)} (${escapeXml(auditMetadata.approverRole ?? 'Operations Supervisor')}) | ` +
+      `<strong>Electronic Sign-off:</strong> ${escapeXml(auditMetadata.approvedBy)} (${escapeXml(auditMetadata.approverRole ?? 'Operations Supervisor')})${escapeXml(accountSuffix)} | ` +
       `<strong>Timestamp:</strong> ${escapeXml(auditMetadata.publishedAt)}</p>` +
       `<p><strong>Evidence Source JSM Incidents:</strong> ${escapeXml(ticketList)}</p>` +
       `</ac:rich-text-body></ac:structured-macro>`
@@ -215,19 +280,20 @@ export async function getSeedSops(): Promise<SopDocument[]> {
 }
 
 /**
- * Fetches live Confluence SOP pages from the configured space via Confluence REST API v2.
+ * Fetches live Confluence SOP pages with cursor pagination (up to maxPages, default 200).
  * Per P0-6: Throws directly on API errors unless demoModeFallback is explicitly enabled (true).
  */
 export async function fetchConfluenceSops(
   spaceKey: string,
-  options: { demoModeFallback?: boolean } = {}
+  options: { demoModeFallback?: boolean; maxPages?: number } = {}
 ): Promise<{ sops: SopDocument[]; source: 'LIVE_ATLASSIAN' | 'DEMO_SANDBOX' }> {
   const allowDemo = options.demoModeFallback === true;
+  const maxPages = options.maxPages ?? 200;
 
   try {
     const forgeApi = await import('@forge/api');
     const api = forgeApi.default;
-    const { route } = forgeApi;
+    const { route, assumeTrustedRoute } = forgeApi;
 
     const spaceRes = await api
       .asApp()
@@ -247,29 +313,44 @@ export async function fetchConfluenceSops(
       throw new Error(`Confluence space "${spaceKey}" not found`);
     }
 
-    const pagesRes = await api
-      .asApp()
-      .requestConfluence(
-        route`/wiki/api/v2/spaces/${space.id}/pages?body-format=storage&limit=50`,
-        { headers: { Accept: 'application/json' } }
-      );
-
-    if (!pagesRes.ok) {
-      throw new Error(`Confluence pages fetch failed: ${pagesRes.status}`);
+    interface RawConfluencePage {
+      id: string;
+      title: string;
+      spaceId: string;
+      version?: { number: number; createdAt?: string };
+      body?: { storage?: { value?: string } };
+      _links?: { webui?: string };
     }
 
-    const pagesData = (await pagesRes.json()) as {
-      results?: Array<{
-        id: string;
-        title: string;
-        spaceId: string;
-        version?: { number: number; createdAt?: string };
-        body?: { storage?: { value?: string } };
-        _links?: { webui?: string };
-      }>;
-    };
+    const allResults: RawConfluencePage[] = [];
+    let nextCursorUrl: string | null = null;
+    let pageIterations = 0;
 
-    const liveSops: SopDocument[] = (pagesData.results ?? [])
+    while (allResults.length < maxPages && pageIterations < 10) {
+      pageIterations++;
+      const reqRoute = nextCursorUrl
+        ? assumeTrustedRoute(nextCursorUrl.startsWith('/wiki') ? nextCursorUrl : `/wiki${nextCursorUrl}`)
+        : route`/wiki/api/v2/spaces/${space.id}/pages?body-format=storage&limit=50`;
+
+      const pagesRes = await api
+        .asApp()
+        .requestConfluence(reqRoute, { headers: { Accept: 'application/json' } });
+
+      if (!pagesRes.ok) {
+        throw new Error(`Confluence pages fetch failed: ${pagesRes.status}`);
+      }
+
+      const pagesData = (await pagesRes.json()) as {
+        results?: RawConfluencePage[];
+        _links?: { next?: string };
+      };
+      allResults.push(...(pagesData.results ?? []));
+      nextCursorUrl = pagesData._links?.next ?? null;
+      if (!nextCursorUrl) break;
+    }
+
+    const liveSops: SopDocument[] = allResults
+      .slice(0, maxPages)
       .filter((p) => p.body?.storage?.value)
       .map((p) => {
         const rawHtml = p.body?.storage?.value ?? '';
@@ -317,11 +398,10 @@ export interface ConfluencePublishClient {
 /**
  * Publishes an updated SOP body as a new version in Confluence via REST API v2.
  *
- * Per P0-6 & P1-8:
- * - Verifies optimistic concurrency: throws `SOP_VERSION_CONFLICT` if Confluence's latest
- *   version !== `currentVersion` (never blindly overwrites concurrent edits).
- * - Throws directly on any failure; never fakes success with `publishedToCloud: false`
- *   unless explicitly publishing a synthetic `sop-page-*` page in explicit `demoModeFallback: true`.
+ * - P1-7: Uses `api.asUser()` by default for interactive supervisor publishing so Confluence
+ *   version history and RBAC honor the actual signing user's identity.
+ * - P1-8: Strictly checks optimistic concurrency (`SOP_VERSION_CONFLICT`).
+ * - P0-6: Throws directly on any failure; never fakes success.
  */
 export async function publishConfluenceSopUpdate(params: {
   pageId: string;
@@ -330,11 +410,11 @@ export async function publishConfluenceSopUpdate(params: {
   currentVersion: number;
   versionMessage: string;
   demoModeFallback?: boolean;
+  useAsUser?: boolean;
   client?: ConfluencePublishClient;
 }): Promise<{ newVersion: number; publishedToCloud: boolean }> {
   const allowDemo = params.demoModeFallback === true;
 
-  // Synthetic demo page IDs are only permitted when demo mode is explicitly enabled
   if (params.pageId.startsWith('sop-page-')) {
     if (!allowDemo) {
       throw new Error(
@@ -348,7 +428,6 @@ export async function publishConfluenceSopUpdate(params: {
     return { newVersion: params.currentVersion + 1, publishedToCloud: false };
   }
 
-  // Testable client path or live @forge/api Confluence REST API v2 client
   let latestVersion: number;
   if (params.client) {
     latestVersion = await params.client.getPageVersion(params.pageId);
@@ -367,12 +446,11 @@ export async function publishConfluenceSopUpdate(params: {
   const forgeApi = await import('@forge/api');
   const api = forgeApi.default;
   const { route } = forgeApi;
+  const caller = params.useAsUser !== false ? api.asUser() : api.asApp();
 
-  const getRes = await api
-    .asApp()
-    .requestConfluence(route`/wiki/api/v2/pages/${params.pageId}`, {
-      headers: { Accept: 'application/json' },
-    });
+  const getRes = await caller.requestConfluence(route`/wiki/api/v2/pages/${params.pageId}`, {
+    headers: { Accept: 'application/json' },
+  });
 
   if (!getRes.ok) {
     const errBody = await getRes.text();
@@ -389,28 +467,26 @@ export async function publishConfluenceSopUpdate(params: {
   assertNoSopVersionConflict(params.pageId, params.title, params.currentVersion, latestVersion);
 
   const nextVersion = params.currentVersion + 1;
-  const putRes = await api
-    .asApp()
-    .requestConfluence(route`/wiki/api/v2/pages/${params.pageId}`, {
-      method: 'PUT',
-      headers: {
-        Accept: 'application/json',
-        'Content-Type': 'application/json',
+  const putRes = await caller.requestConfluence(route`/wiki/api/v2/pages/${params.pageId}`, {
+    method: 'PUT',
+    headers: {
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      id: params.pageId,
+      status: 'current',
+      title: params.title,
+      version: {
+        number: nextVersion,
+        message: params.versionMessage,
       },
-      body: JSON.stringify({
-        id: params.pageId,
-        status: 'current',
-        title: params.title,
-        version: {
-          number: nextVersion,
-          message: params.versionMessage,
-        },
-        body: {
-          representation: 'storage',
-          value: params.newStorageHtml,
-        },
-      }),
-    });
+      body: {
+        representation: 'storage',
+        value: params.newStorageHtml,
+      },
+    }),
+  });
 
   if (!putRes.ok) {
     const errBody = await putRes.text();

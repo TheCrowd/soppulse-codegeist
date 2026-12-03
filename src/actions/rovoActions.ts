@@ -1,11 +1,11 @@
-import type { ComplianceFramework } from '../types/domain';
 import type { LlmJudgeCaller } from '../services/evalService';
 import {
   EvalGateRejectedError,
-  approveAndPublishProposal,
+  ProposalStateError,
   generateProposalForTarget,
   reEvaluateProposal,
   runFullDriftScan,
+  submitProposalForSupervisorApproval,
 } from '../services/workflowService';
 
 /**
@@ -44,6 +44,7 @@ export async function actionScanDrift(payload: {
       faithfulnessScore: p.faithfulness.faithfulnessScore,
       citationCoverage: p.faithfulness.citationCoverage,
       evalGateStatus: p.faithfulness.gateStatus,
+      judgeUnavailable: p.faithfulness.judgeUnavailable,
       executiveSummary: p.executiveSummary,
     })),
   };
@@ -120,40 +121,33 @@ export async function actionEvaluateDraft(payload: {
 
 /**
  * Action 4 (Rovo Agent + MCP): publish-sop-revision
- * Per P0-1: NEVER accepts or passes `forceOverride`. Refuses on BLOCK or WARN and
- * returns a direct Command Center manual review link.
+ *
+ * Security & CAPA Compliance Rule (Opus P0-1 & New Issue #1):
+ * - AI agents NEVER sign CAPA or directly publish to Confluence.
+ * - On BLOCK or WARN: refuses and returns Command Center link for human review.
+ * - On PASS: transitions proposal to `AWAITING_CAPA_SIGN_OFF` and returns the direct
+ *   Command Center link for an authenticated human supervisor to complete CAPA sign-off.
  */
 export async function actionPublishRevision(payload: {
   proposalId: string;
-  approvedBy?: string;
-  approverRole?: string;
-  capaId?: string;
-  complianceFramework?: ComplianceFramework;
+  requestedBy?: string;
 }) {
   try {
-    const { proposal, publishedToCloud } = await approveAndPublishProposal({
+    const { proposal, commandCenterUrl } = await submitProposalForSupervisorApproval({
       proposalId: payload.proposalId,
-      channel: 'ROVO_MCP',
-      approvedBy: payload.approvedBy ?? 'Supervisor via Rovo/MCP',
-      approverRole: payload.approverRole ?? 'Operations & QA Supervisor',
-      capaId: payload.capaId,
-      complianceFramework: payload.complianceFramework ?? 'ISO_9001_IATF_16949',
-      verificationAttestation: true,
+      requestedBy: payload.requestedBy ?? 'SOPPulse Rovo/MCP Agent',
     });
 
     return {
-      status: 'PUBLISHED',
-      publishedToCloud,
+      status: 'AWAITING_CAPA_SIGN_OFF',
       proposalId: proposal.proposalId,
-      capaSignOff: proposal.capaSignOff,
       sopPageId: proposal.sopPageId,
       sopTitle: proposal.sopTitle,
-      previousVersion: proposal.sopCurrentVersion,
-      newVersion: proposal.sopNewVersion,
+      currentVersion: proposal.sopCurrentVersion,
       faithfulnessScore: proposal.faithfulness.faithfulnessScore,
-      approvedBy: proposal.publishedBy,
-      publishedAt: proposal.publishedAt,
-      citedIncidents: proposal.sourceIncidents.map((i) => i.key),
+      evalGateStatus: proposal.faithfulness.gateStatus,
+      commandCenterUrl,
+      message: `Draft passed Faithfulness Eval (${proposal.faithfulness.faithfulnessScore}% PASS) and is queued for human CAPA electronic sign-off. AI agents cannot sign CAPA — 请到 Command Center 人工签署并发布: ${commandCenterUrl}`,
     };
   } catch (err) {
     if (err instanceof EvalGateRejectedError) {
@@ -163,6 +157,14 @@ export async function actionPublishRevision(payload: {
         proposalId: payload.proposalId,
         commandCenterUrl: err.commandCenterUrl,
         message: `请到 Command Center 人工审核: ${err.commandCenterUrl} (${err.message})`,
+      };
+    }
+    if (err instanceof ProposalStateError) {
+      return {
+        status: 'REJECTED_INVALID_STATE',
+        proposalId: payload.proposalId,
+        currentStatus: err.currentStatus,
+        message: err.message,
       };
     }
     throw err;

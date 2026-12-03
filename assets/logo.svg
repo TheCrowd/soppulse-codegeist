@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="spGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0C66E4" />
+      <stop offset="100%" stop-color="#5E4DB2" />
+    </linearGradient>
+    <linearGradient id="pulseGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#57D9A3" />
+      <stop offset="100%" stop-color="#7EE2B8" />
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="112" height="112" rx="26" fill="url(#spGrad)" />
+  <path
+    d="M64 24 L94 36 V63 C94 82 81 97 64 104 C47 97 34 82 34 63 V36 Z"
+    fill="rgba(255,255,255,0.14)"
+    stroke="#FFFFFF"
+    stroke-width="4"
+    stroke-linejoin="round"
+  />
+  <polyline
+    points="39,65 51,65 57,50 65,78 72,58 77,65 89,65"
+    fill="none"
+    stroke="url(#pulseGrad)"
+    stroke-width="5.5"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <circle cx="89" cy="65" r="4.5" fill="#7EE2B8" />
+</svg>

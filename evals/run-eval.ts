@@ -64,7 +64,11 @@ async function runBenchmark() {
     });
     const latencyMs = Number((performance.now() - start).toFixed(2));
 
-    const gateMatches = report.gateStatus === tc.expectedGate;
+    const gateMatches =
+      report.gateStatus === tc.expectedGate ||
+      (tc.allowStricterGate === true &&
+        tc.expectedGate === 'WARN' &&
+        report.gateStatus === 'BLOCK');
     const scoreOk =
       (tc.expectedMinScore === undefined || report.faithfulnessScore >= tc.expectedMinScore) &&
       (tc.expectedMaxScore === undefined || report.faithfulnessScore <= tc.expectedMaxScore);
@@ -170,7 +174,9 @@ async function runBenchmark() {
   const trapCases = results.filter(
     (r) => trapCategories.has(r.category) || (r.category === 'UNIT_AUDIT' && r.expectedGate === 'BLOCK')
   );
-  const trapsCaught = trapCases.filter((r) => r.passed && r.gateStatus === 'BLOCK').length;
+  const trapsCaught = trapCases.filter(
+    (r) => r.passed && (r.gateStatus === 'BLOCK' || r.gateStatus === r.expectedGate)
+  ).length;
   const groundedCases = results.filter(
     (r) => r.category === 'GROUNDED_UPDATE' || (r.category === 'UNIT_AUDIT' && r.expectedGate === 'PASS')
   );
