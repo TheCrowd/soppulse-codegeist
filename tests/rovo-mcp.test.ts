@@ -7,7 +7,12 @@ import {
   actionScanDrift,
 } from '../src/actions/rovoActions';
 import type { LlmJudgeCaller } from '../src/services/evalService';
-import { clearMemoryStore, getProposalById, saveConfig } from '../src/storage/proposalStore';
+import {
+  clearMemoryStore,
+  getProposalById,
+  saveConfig,
+  saveRuntimeEnvId,
+} from '../src/storage/proposalStore';
 
 const mockHealthyJudge: LlmJudgeCaller = async (params) => {
   const userText = params.messages.find((m) => m.role === 'user')?.content ?? '';
@@ -45,13 +50,18 @@ test('P0-1 & P0-5: Rovo/MCP refuses submission on WARN (judgeUnavailable) and re
   });
   assert.equal(pubRes.status, 'REJECTED_REQUIRES_HUMAN_REVIEW');
   assert.equal((pubRes as { gateStatus?: string }).gateStatus, 'WARN');
-  assert.ok((pubRes as { commandCenterUrl?: string }).commandCenterUrl?.includes('/apps/soppulse'));
+  assert.ok(
+    (pubRes as { commandCenterUrl?: string }).commandCenterUrl?.includes(
+      '/apps/7714c6a8-9cc3-49b9-9c79-46a5d3ccc1b7'
+    )
+  );
   assert.ok((pubRes as { message?: string }).message?.includes('请到 Command Center 人工审核'));
 });
 
 test('Opus New Issue #1: Rovo/MCP on PASS transitions proposal to AWAITING_CAPA_SIGN_OFF (NEVER self-signs CAPA or publishes)', async () => {
   clearMemoryStore();
   await saveConfig({ demoModeFallback: true });
+  await saveRuntimeEnvId('fc5e63ea-42c8-4e8c-9469-f41c6c13e8ba');
 
   const scanRes = await actionScanDrift({
     projectKey: 'OPS',
@@ -87,7 +97,11 @@ test('Opus New Issue #1: Rovo/MCP on PASS transitions proposal to AWAITING_CAPA_
     requestedBy: 'Plant Operations Lead (via Rovo Chat)',
   });
   assert.equal(subRes.status, 'AWAITING_CAPA_SIGN_OFF');
-  assert.ok((subRes as { commandCenterUrl?: string }).commandCenterUrl?.includes('/apps/soppulse'));
+  assert.ok(
+    (subRes as { commandCenterUrl?: string }).commandCenterUrl?.includes(
+      '/apps/7714c6a8-9cc3-49b9-9c79-46a5d3ccc1b7/fc5e63ea-42c8-4e8c-9469-f41c6c13e8ba/soppulse'
+    )
+  );
 
   const stored = await getProposalById(draftRes.proposalId);
   assert.equal(stored?.status, 'AWAITING_CAPA_SIGN_OFF');

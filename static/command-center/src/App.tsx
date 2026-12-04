@@ -297,29 +297,32 @@ export default function App() {
       <header className="topbar">
         <div className="brand-group">
           <div className="brand-logo" aria-hidden="true">
-            <svg viewBox="0 0 128 128" width="36" height="36">
+            <svg viewBox="0 0 512 512" width="36" height="36">
               <defs>
                 <linearGradient id="spNavGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-                  <stop offset="0%" stopColor="#0C66E4" />
+                  <stop offset="0%" stopColor="#0052CC" />
+                  <stop offset="55%" stopColor="#0C66E4" />
                   <stop offset="100%" stopColor="#5E4DB2" />
                 </linearGradient>
               </defs>
-              <rect x="0" y="0" width="128" height="128" rx="28" fill="url(#spNavGrad)" />
+              <rect x="0" y="0" width="512" height="512" rx="112" fill="url(#spNavGrad)" />
               <path
-                d="M64 22 L96 35 V64 C96 84 82 99 64 106 C46 99 32 84 32 64 V35 Z"
-                fill="rgba(255,255,255,0.14)"
+                d="M256 84 L388 136 V252 C388 334 331 398 256 428 C181 398 124 334 124 252 V136 Z"
+                fill="rgba(255,255,255,0.12)"
                 stroke="#FFFFFF"
-                strokeWidth="5"
+                strokeWidth="22"
                 strokeLinejoin="round"
               />
+              <line x1="188" y1="176" x2="294" y2="176" stroke="#FFFFFF" strokeOpacity="0.6" strokeWidth="14" strokeLinecap="round" />
               <polyline
-                points="38,65 51,65 57,49 65,79 72,58 77,65 90,65"
+                points="146,274 202,274 226,216 258,332 288,244 310,274 364,274"
                 fill="none"
                 stroke="#7EE2B8"
-                strokeWidth="6"
+                strokeWidth="26"
                 strokeLinecap="round"
                 strokeLinejoin="round"
               />
+              <circle cx="364" cy="274" r="20" fill="#7EE2B8" />
             </svg>
           </div>
           <div>

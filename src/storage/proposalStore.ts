@@ -15,6 +15,7 @@ const KEYS = {
   RUNS: 'soppulse:runs',
   AUDIT: 'soppulse:audit',
   ACTIVE_JOB: 'soppulse:active-job',
+  RUNTIME_ENV_ID: 'soppulse:runtime-env-id',
 } as const;
 
 export const MIN_FAITHFULNESS_THRESHOLD = 70;
@@ -202,4 +203,15 @@ export async function getActiveScanJob(): Promise<ActiveScanJob | null> {
 
 export async function saveActiveScanJob(job: ActiveScanJob | null): Promise<void> {
   await kvsSet(KEYS.ACTIVE_JOB, job);
+}
+
+export async function saveRuntimeEnvId(envId: string): Promise<void> {
+  const cleaned = envId.trim();
+  if (cleaned) {
+    await kvsSet(KEYS.RUNTIME_ENV_ID, cleaned);
+  }
+}
+
+export async function getRuntimeEnvId(): Promise<string | null> {
+  return (await kvsGet<string>(KEYS.RUNTIME_ENV_ID)) ?? null;
 }

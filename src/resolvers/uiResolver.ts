@@ -23,6 +23,7 @@ import {
   getProposalById,
   saveActiveScanJob,
   saveConfig,
+  saveRuntimeEnvId,
 } from '../storage/proposalStore';
 import type { ActiveScanJob, AppConfig } from '../types/domain';
 
@@ -44,7 +45,20 @@ export async function authorizeConfigUpdate(params: {
   }
 }
 
-resolver.define('getDashboard', async () => {
+function extractEnvironmentIdFromContext(context: unknown): string | null {
+  const ctx = (context ?? {}) as { environmentId?: string; localId?: string };
+  if (ctx.environmentId && /^[0-9a-f-]{36}$/i.test(ctx.environmentId)) {
+    return ctx.environmentId;
+  }
+  const match = ctx.localId?.match(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i);
+  return match ? match[1] : null;
+}
+
+resolver.define('getDashboard', async (req) => {
+  const envId = extractEnvironmentIdFromContext(req.context);
+  if (envId) {
+    await saveRuntimeEnvId(envId);
+  }
   try {
     return await getDashboardSnapshot();
   } catch (err) {
@@ -233,13 +247,43 @@ resolver.define('updateConfig', async (req) => {
     details: `Updated config: JSM=${saved.jsmProjectKey}, Space=${saved.confluenceSpaceKey}, Threshold=${saved.faithfulnessThreshold}%, DemoFallback=${saved.demoModeFallback}.`,
   });
 
-  await runFullDriftScan({
-    triggeredBy: 'MANUAL_UI',
-    projectKey: saved.jsmProjectKey,
-    spaceKey: saved.confluenceSpaceKey,
-    lookbackDays: saved.lookbackDays,
-    actor: 'Admin Config Update',
-  });
+  const envId = extractEnvironmentIdFromContext(req.context);
+  if (envId) {
+    await saveRuntimeEnvId(envId);
+  }
+
+  const jobId = `cfg-job-${Date.now()}`;
+  const now = new Date().toISOString();
+  try {
+    await saveActiveScanJob({
+      jobId,
+      stage: 'QUEUED',
+      progressPercent: 5,
+      message: `Queued drift scan for JSM ${saved.jsmProjectKey} vs Confluence ${saved.confluenceSpaceKey}...`,
+      startedAt: now,
+      updatedAt: now,
+    });
+    await pipelineQueue.push({
+      body: {
+        jobId,
+        jobType: 'FULL_DRIFT_SCAN',
+        triggeredBy: 'MANUAL_UI',
+        projectKey: saved.jsmProjectKey,
+        spaceKey: saved.confluenceSpaceKey,
+        lookbackDays: saved.lookbackDays,
+        actor: 'Admin Config Update (Async Queue)',
+      },
+    });
+  } catch {
+    await runFullDriftScan({
+      jobId,
+      triggeredBy: 'MANUAL_UI',
+      projectKey: saved.jsmProjectKey,
+      spaceKey: saved.confluenceSpaceKey,
+      lookbackDays: saved.lookbackDays,
+      actor: 'Admin Config Update',
+    });
+  }
   return await getDashboardSnapshot();
 });
 

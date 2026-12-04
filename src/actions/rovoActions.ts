@@ -1,15 +1,22 @@
+import { Queue } from '@forge/events';
 import type { LlmJudgeCaller } from '../services/evalService';
 import {
   EvalGateRejectedError,
   ProposalStateError,
+  fastScanClustersForAgent,
   generateProposalForTarget,
   reEvaluateProposal,
   runFullDriftScan,
   submitProposalForSupervisorApproval,
 } from '../services/workflowService';
 
+const agentPipelineQueue = new Queue({ key: 'soppulse-pipeline-queue' });
+
 /**
  * Action 1 (Rovo Agent + MCP): scan-incident-drift
+ * Fast-path (<2s) for live Rovo/MCP calls: returns cached evaluated proposals immediately or
+ * returns detected clusters immediately while offloading Haiku/Sonnet drafting to @forge/events
+ * so interactive Rovo calls never hit the ~20s synchronous action timeout.
  */
 export async function actionScanDrift(payload: {
   projectKey?: string;
@@ -17,21 +24,144 @@ export async function actionScanDrift(payload: {
   lookbackDays?: number;
   llmJudgeCaller?: LlmJudgeCaller;
 }) {
-  const result = await runFullDriftScan({
-    triggeredBy: 'ROVO_AGENT',
+  // Deterministic inline path when unit/integration tests supply a mock LLM judge caller
+  if (payload?.llmJudgeCaller) {
+    const result = await runFullDriftScan({
+      triggeredBy: 'ROVO_AGENT',
+      projectKey: payload?.projectKey,
+      spaceKey: payload?.spaceKey,
+      lookbackDays: payload?.lookbackDays,
+      actor: 'Rovo / MCP Agent',
+      llmJudgeCaller: payload?.llmJudgeCaller,
+    });
+
+    return {
+      status: 'SUCCESS',
+      dataSource: result.dataSource,
+      incidentsScanned: result.run.incidentsScanned,
+      clustersDetected: result.clusters.length,
+      proposals: result.proposals.map((p) => ({
+        proposalId: p.proposalId,
+        clusterId: p.clusterId,
+        equipmentId: p.equipmentId,
+        severity: p.severity,
+        sopTitle: p.sopTitle,
+        status: p.status,
+        incidentCount: p.sourceIncidents.length,
+        incidentKeys: p.sourceIncidents.map((i) => i.key),
+        driftCount: p.driftItems.length,
+        faithfulnessScore: p.faithfulness.faithfulnessScore,
+        citationCoverage: p.faithfulness.citationCoverage,
+        evalGateStatus: p.faithfulness.gateStatus,
+        judgeUnavailable: p.faithfulness.judgeUnavailable,
+        executiveSummary: p.executiveSummary,
+      })),
+    };
+  }
+
+  const fast = await fastScanClustersForAgent({
     projectKey: payload?.projectKey,
     spaceKey: payload?.spaceKey,
     lookbackDays: payload?.lookbackDays,
-    actor: 'Rovo / MCP Agent',
-    llmJudgeCaller: payload?.llmJudgeCaller,
   });
+
+  if (fast.needsAsyncDrafting) {
+    let queued = false;
+    try {
+      await agentPipelineQueue.push({
+        body: {
+          jobId: `rovo-job-${Date.now()}`,
+          jobType: 'FULL_DRIFT_SCAN',
+          triggeredBy: 'ROVO_AGENT',
+          projectKey: fast.projectKey,
+          spaceKey: fast.spaceKey,
+          lookbackDays: fast.lookbackDays,
+          actor: 'Rovo / MCP Agent (Async Queue)',
+        },
+      });
+      queued = true;
+    } catch {
+      queued = false;
+    }
+
+    if (queued) {
+      return {
+        status: 'CLUSTERS_DETECTED_DRAFTING_QUEUED',
+        dataSource: fast.dataSource,
+        projectKey: fast.projectKey,
+        spaceKey: fast.spaceKey,
+        incidentsScanned: fast.incidentsScanned,
+        clustersDetected: fast.clusters.length,
+        message: `Detected ${fast.clusters.length} recurring SOP drift clusters across ${fast.incidentsScanned} closed ${fast.projectKey} incidents. Queued Claude Haiku 5.5 drafting & Claude Sonnet 5.5 faithfulness evaluation on Forge Async Events (~20s). Re-run scan in ~20s for full evaluated proposals or call generate-sop-draft on any clusterId now.`,
+        detectedClusters: fast.clusters.map((c) => ({
+          clusterId: c.clusterId,
+          equipmentId: c.equipmentId,
+          severity: c.severity,
+          frequency: c.frequency,
+          incidentKeys: c.incidentKeys,
+          matchedSopPageId: c.matchedSopPageId,
+          matchedSopTitle: c.matchedSopTitle,
+          rootCauseSummary: c.rootCauseSummary,
+        })),
+        proposals: fast.existingProposals.map((p) => ({
+          proposalId: p.proposalId,
+          clusterId: p.clusterId,
+          equipmentId: p.equipmentId,
+          severity: p.severity,
+          sopTitle: p.sopTitle,
+          status: p.status,
+          incidentCount: p.sourceIncidents.length,
+          incidentKeys: p.sourceIncidents.map((i) => i.key),
+          driftCount: p.driftItems.length,
+          faithfulnessScore: p.faithfulness.faithfulnessScore,
+          citationCoverage: p.faithfulness.citationCoverage,
+          evalGateStatus: p.faithfulness.gateStatus,
+          judgeUnavailable: p.faithfulness.judgeUnavailable,
+          executiveSummary: p.executiveSummary,
+        })),
+      };
+    }
+
+    // Local non-Forge fallback when queue push isn't available (e.g. local tests without llmJudgeCaller)
+    const result = await runFullDriftScan({
+      triggeredBy: 'ROVO_AGENT',
+      projectKey: fast.projectKey,
+      spaceKey: fast.spaceKey,
+      lookbackDays: fast.lookbackDays,
+      actor: 'Rovo / MCP Agent',
+    });
+    return {
+      status: 'SUCCESS',
+      dataSource: result.dataSource,
+      incidentsScanned: result.run.incidentsScanned,
+      clustersDetected: result.clusters.length,
+      proposals: result.proposals.map((p) => ({
+        proposalId: p.proposalId,
+        clusterId: p.clusterId,
+        equipmentId: p.equipmentId,
+        severity: p.severity,
+        sopTitle: p.sopTitle,
+        status: p.status,
+        incidentCount: p.sourceIncidents.length,
+        incidentKeys: p.sourceIncidents.map((i) => i.key),
+        driftCount: p.driftItems.length,
+        faithfulnessScore: p.faithfulness.faithfulnessScore,
+        citationCoverage: p.faithfulness.citationCoverage,
+        evalGateStatus: p.faithfulness.gateStatus,
+        judgeUnavailable: p.faithfulness.judgeUnavailable,
+        executiveSummary: p.executiveSummary,
+      })),
+    };
+  }
 
   return {
     status: 'SUCCESS',
-    dataSource: result.dataSource,
-    incidentsScanned: result.run.incidentsScanned,
-    clustersDetected: result.clusters.length,
-    proposals: result.proposals.map((p) => ({
+    dataSource: fast.dataSource,
+    projectKey: fast.projectKey,
+    spaceKey: fast.spaceKey,
+    incidentsScanned: fast.incidentsScanned,
+    clustersDetected: fast.clusters.length,
+    proposals: fast.existingProposals.map((p) => ({
       proposalId: p.proposalId,
       clusterId: p.clusterId,
       equipmentId: p.equipmentId,

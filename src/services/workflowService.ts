@@ -19,6 +19,7 @@ import {
   getConfig,
   getProposalById,
   getProposals,
+  getRuntimeEnvId,
   getScanRuns,
   recordScanRun,
   saveActiveScanJob,
@@ -77,9 +78,84 @@ export class ProposalStateError extends Error {
   }
 }
 
-export function buildCommandCenterUrl(spaceKey: string, proposalId?: string): string {
-  const base = `/wiki/spaces/${encodeURIComponent(spaceKey)}/apps/soppulse`;
+const SOPPULSE_APP_UUID = '7714c6a8-9cc3-49b9-9c79-46a5d3ccc1b7';
+
+export function buildCommandCenterUrl(
+  spaceKey: string,
+  proposalId?: string,
+  environmentId?: string | null
+): string {
+  const encodedSpace = encodeURIComponent(spaceKey);
+  const envId = environmentId?.trim();
+  const base = envId
+    ? `/wiki/spaces/${encodedSpace}/apps/${SOPPULSE_APP_UUID}/${encodeURIComponent(envId)}/soppulse`
+    : `/wiki/spaces/${encodedSpace}/apps/${SOPPULSE_APP_UUID}`;
   return proposalId ? `${base}?proposalId=${encodeURIComponent(proposalId)}` : base;
+}
+
+/**
+ * Fast <2s scan-and-cluster helper for Rovo Agent & MCP `scan-incident-drift`
+ * so interactive Rovo tool calls never hit the ~20s synchronous action timeout.
+ */
+export async function fastScanClustersForAgent(params: {
+  projectKey?: string;
+  spaceKey?: string;
+  lookbackDays?: number;
+}): Promise<{
+  incidentsScanned: number;
+  clusters: IncidentCluster[];
+  existingProposals: SopProposal[];
+  needsAsyncDrafting: boolean;
+  dataSource: 'LIVE_ATLASSIAN' | 'DEMO_SANDBOX';
+  projectKey: string;
+  spaceKey: string;
+  lookbackDays: number;
+}> {
+  const config = await getConfig();
+  const projectKey = params.projectKey ?? config.jsmProjectKey;
+  const spaceKey = params.spaceKey ?? config.confluenceSpaceKey;
+  const lookbackDays = params.lookbackDays ?? config.lookbackDays;
+
+  const [jsmRes, confRes] = await Promise.all([
+    fetchClosedJsmIncidents({
+      projectKey,
+      lookbackDays,
+      demoModeFallback: config.demoModeFallback,
+    }),
+    fetchConfluenceSops(spaceKey, {
+      demoModeFallback: config.demoModeFallback,
+    }),
+  ]);
+
+  const clusters = clusterIncidentsAndMatchSops(
+    jsmRes.incidents,
+    confRes.sops,
+    config.minClusterSize
+  );
+  await saveClusters(clusters);
+
+  const allProposals = await getProposals();
+  const clusterIds = new Set(clusters.map((c) => c.clusterId));
+  const matchingProposals = allProposals.filter((p) => clusterIds.has(p.clusterId));
+  const missingClusterDraft = clusters.some(
+    (c) => !matchingProposals.some((p) => p.clusterId === c.clusterId)
+  );
+
+  const dataSource =
+    jsmRes.source === 'LIVE_ATLASSIAN' && confRes.source === 'LIVE_ATLASSIAN'
+      ? 'LIVE_ATLASSIAN'
+      : 'DEMO_SANDBOX';
+
+  return {
+    incidentsScanned: jsmRes.incidents.length,
+    clusters,
+    existingProposals: matchingProposals,
+    needsAsyncDrafting: clusters.length > 0 && missingClusterDraft,
+    dataSource,
+    projectKey,
+    spaceKey,
+    lookbackDays,
+  };
 }
 
 /**
@@ -567,7 +643,8 @@ export async function submitProposalForSupervisorApproval(params: {
   }
 
   const config = await getConfig();
-  const commandCenterUrl = buildCommandCenterUrl(config.confluenceSpaceKey, proposal.proposalId);
+  const envId = await getRuntimeEnvId();
+  const commandCenterUrl = buildCommandCenterUrl(config.confluenceSpaceKey, proposal.proposalId, envId);
   const gateStatus = proposal.faithfulness.gateStatus;
 
   if (gateStatus === 'BLOCK' || gateStatus === 'WARN') {
@@ -631,7 +708,8 @@ export async function approveAndPublishProposal(params: {
   }
 
   const config = await getConfig();
-  const commandCenterUrl = buildCommandCenterUrl(config.confluenceSpaceKey, proposal.proposalId);
+  const envId = await getRuntimeEnvId();
+  const commandCenterUrl = buildCommandCenterUrl(config.confluenceSpaceKey, proposal.proposalId, envId);
 
   // New Issue #3: Default to the STRICTEST channel ('ROVO_MCP'), never lenient 'UI'
   const channel = params.channel ?? 'ROVO_MCP';
@@ -1090,10 +1168,12 @@ export async function handleIssueResolvedDriftCheck(params: {
   }
 
   const proposals = await getProposals();
+  const envId = await getRuntimeEnvId();
   const linkedProposal = proposals.find((p) => p.sopPageId === bestSop!.pageId);
   const commandCenterUrl = buildCommandCenterUrl(
     config.confluenceSpaceKey,
-    linkedProposal?.proposalId
+    linkedProposal?.proposalId,
+    envId
   );
 
   const commentPosted = await postDriftAlertCommentToJsm({
