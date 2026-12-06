@@ -1,17 +1,19 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
-import { view } from '@forge/bridge';
 import App from './App';
 import './styles.css';
 
-// Enable native Atlassian Design System tokens (--ds-*) & automatic Light/Dark mode sync inside Forge
+// Enable native Atlassian Design System tokens (--ds-*) & automatic Light/Dark mode sync inside Forge iframe
 void (async () => {
   try {
-    if (view?.theme?.enable) {
-      await view.theme.enable();
+    if (window.self !== window.top) {
+      const { view } = await import('@forge/bridge');
+      if (view?.theme?.enable) {
+        await view.theme.enable();
+      }
     }
   } catch {
-    // Running outside Forge host (local Vite preview) — fall back to CSS prefers-color-scheme / light tokens
+    // Standalone browser preview — fall back to light/dark CSS tokens
   }
 })();
 

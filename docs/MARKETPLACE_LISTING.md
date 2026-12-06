@@ -11,11 +11,42 @@ This document consolidates everything needed to:
 - **App Name:** `SOPPulse — Industrial SOP Drift & CAPA Guardian`
 - **Forge App Key:** `soppulse-codegeist`
 - **Forge App ID:** `ari:cloud:ecosystem::app/7714c6a8-9cc3-49b9-9c79-46a5d3ccc1b7`
-- **Production Version:** `3.0.0` (**Eligible for Runs on Atlassian** — Zero Data Egress)
+- **Production Version:** `3.2.0` (**Eligible for Runs on Atlassian** — Zero Data Egress)
 - **Developer Console Distribution URL:**  
   `https://developer.atlassian.com/console/myapps/7714c6a8-9cc3-49b9-9c79-46a5d3ccc1b7/manage/distribution`
-- **App Icon (SVG):** `assets/logo.svg` (render to 144×144 PNG and 512×512 PNG for Marketplace Partner Portal upload)
-- **Privacy Policy:** `docs/PRIVACY.md` (link to raw/rendered GitHub URL after pushing repository)
+- **Visual Assets Ready for Upload:**
+  - **App Logo (144×144 PNG):** `assets/logo-144.png`
+  - **App Logo (512×512 PNG):** `assets/logo-512.png`
+  - **Promo Banner (1120×548 PNG):** `assets/marketplace-banner-1120x548.png`
+  - **Screenshots (6 high-res PNGs):** `screenshots/01-cover-hallucination-block.png` through `screenshots/06-architecture-diagram.png`
+
+### Marketplace Form Quick-Fill URLs (Live Public GitHub Links)
+
+| Marketplace Form Field | Ready-to-Paste Public URL |
+| --- | --- |
+| **Documentation URL (Required)** | `https://github.com/TheCrowd/soppulse-codegeist/blob/main/docs/USER_GUIDE.md` |
+| **Privacy Policy URL (Required)** | `https://github.com/TheCrowd/soppulse-codegeist/blob/main/docs/PRIVACY.md` |
+| **EULA / Terms URL (Required)** | `https://github.com/TheCrowd/soppulse-codegeist/blob/main/docs/EULA.md` |
+| **Support URL (Required)** | `https://github.com/TheCrowd/soppulse-codegeist/blob/main/docs/SUPPORT.md` |
+| **Issue Tracker URL** | `https://github.com/TheCrowd/soppulse-codegeist/issues` |
+| **Source / Security Overview** | `https://github.com/TheCrowd/soppulse-codegeist/blob/main/SECURITY.md` |
+
+---
+
+## 1B. Ready-to-Paste "Notes for Marketplace Reviewers" (2-Minute Approval Test Script)
+
+Paste the following block into the **Notes for Reviewers / Testing Instructions** field on the Marketplace submission form so reviewers can test smoothly on a blank Confluence + Jira site:
+
+> **Testing SOPPulse on a Fresh Atlassian Site (2 Minutes)**  
+> 1. Install SOPPulse onto a site with Confluence Cloud (and Jira / JSM if available).  
+> 2. Open any Confluence Space → left sidebar → **Apps → SOPPulse Command Center**.  
+> 3. **First-Run Behavior (By Design):** SOPPulse defaults to `demoModeFallback: false` (strictly live data, no silent mock fallback). On a blank site with no configured `SOP` space / JSM project yet, you will see the **First-Run Workspace Setup** card.  
+> 4. **Fastest Reviewer Path (Demo Mode Opt-In):** Click **Enable Smart Factory Demo Mode (Explicit Opt-In)** (requires Jira Admin permission via `/rest/api/3/mypermissions`). The Command Center immediately populates with 4 industrial SOPs, ISO 9001 CAPA Effectiveness Matrix (`Recurrence ↓ 67%`), Side-by-Side Split Diff, and clickable `[OPS-101]` JSM citations.  
+> 5. **Verify Anti-Hallucination & CAPA Gates:**  
+>    - Open the **Faithfulness Eval** tab → click **Simulate Hallucination Trap** → verify the red **`BLOCK`** banner locks publication → click **Restore Grounded Draft**.  
+>    - Click **Approve & CAPA Sign-off**, enter any CAPA ID (e.g. `CAPA-2026-001`), check the attestation box, and sign off.  
+> 6. **Live Data Path (Optional):** Click **Settings** to bind any real Confluence Space Key and JSM Project Key, disable Demo Mode, and click **Run Drift Scan** (runs asynchronously via `@forge/events` + Atlassian-hosted `@forge/llm` with zero external egress — certified *Runs on Atlassian*).  
+> 7. **Rovo & MCP Governance:** On Rovo-enabled sites, select **SOPPulse Healer Agent** in Rovo Chat (`scan-incident-drift`, `evaluate-sop-draft`, `publish-sop-revision`). By compliance design, Rovo/MCP can never bypass `WARN`/`BLOCK` gates or self-sign CAPA — it queues `PASS` drafts to `AWAITING_CAPA_SIGN_OFF` for human sign-off in Command Center.
 
 > **Important Note on Distribution vs. Marketplace:**  
 > Once you submit SOPPulse to the Atlassian Marketplace, Marketplace becomes the installation channel (and satisfies both Codegeist judging and the *Best Marketplace Published App* \$1,500 prize). Submit **free listing** by **December 10–12, 2026** so Marketplace review completes comfortably ahead of the **December 22, 2026 (12:00 PM PT)** deadline. If you want an immediate judge install link before Marketplace approval, toggle **Sharing** on the Developer Console Distribution page first.
