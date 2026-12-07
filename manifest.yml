@@ -2,11 +2,6 @@ app:
   id: ari:cloud:ecosystem::app/7714c6a8-9cc3-49b9-9c79-46a5d3ccc1b7
   runtime:
     name: nodejs22.x
-  compatibility:
-    confluence:
-      required: true
-    jira:
-      required: false
   rovo:
     tag: soppulse
     description: Self-heal Confluence SOPs from closed JSM incidents with faithfulness eval and CAPA sign-off.
