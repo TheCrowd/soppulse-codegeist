@@ -78,7 +78,7 @@ Switch to the **Faithfulness Eval** tab to inspect claim-by-claim verification:
 
 ## 5. Atlassian Rovo Agent & External MCP Integration
 
-SOPPulse exposes 4 governed tools to both **Atlassian Rovo Chat** (`SOPPulse Healer Agent`) and external **MCP clients** via Atlassian's Remote MCP Server v2 (`https://mcp.atlassian.com/v2/mcp`):
+SOPPulse exposes 4 governed tools to both **Atlassian Rovo Chat** (`SOPPulse Healer Agent`) and external **MCP clients** via Atlassian's managed Forge MCP endpoint (`https://mcp.atlassian.com/forge/7714c6a8-9cc3-49b9-9c79-46a5d3ccc1b7`):
 - `scan-incident-drift` — Fast-path (< 2s) cluster detection + async drafting queue
 - `generate-sop-draft` — Draft an evidence-cited update for a specific cluster or issue key
 - `evaluate-sop-draft` — Audit claim-level faithfulness and safety invariants
@@ -86,11 +86,13 @@ SOPPulse exposes 4 governed tools to both **Atlassian Rovo Chat** (`SOPPulse Hea
 
 > **Non-Bypassable Governance:** Neither Rovo nor MCP can override `WARN`/`BLOCK` gates, self-sign CAPA attestations, or publish directly to Confluence. Final sign-off always happens by an authenticated human supervisor in the Command Center.
 
-### Connecting an External MCP Client (Claude Code / Cursor / VS Code)
-```bash
-claude mcp add --transport http atlassian https://mcp.atlassian.com/v2/mcp
-```
-Complete OAuth 2.1 login, select the Atlassian site where SOPPulse is installed, and invoke any SOPPulse tool directly from your IDE or terminal.
+### Connecting an External MCP Client (Claude Code / Cursor / VS Code / MCP Inspector)
+1. **Enable External Exposure (One-Time Site Admin Step):** Open **Atlassian Administration (`admin.atlassian.com`) → Apps → Sites → `[Your Site]` → Connected apps → SOPPulse → Tools** and enable **Expose tools to MCP-compatible apps**.
+2. **Add the Forge MCP Endpoint (Streamable HTTP + OAuth 2.1):**
+   ```bash
+   claude mcp add --transport http soppulse https://mcp.atlassian.com/forge/7714c6a8-9cc3-49b9-9c79-46a5d3ccc1b7
+   ```
+3. Complete OAuth 2.1 login, select the Atlassian site where SOPPulse is installed, and invoke any SOPPulse tool directly from your IDE or terminal.
 
 ---
 

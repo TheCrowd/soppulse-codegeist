@@ -649,7 +649,7 @@ export async function submitProposalForSupervisorApproval(params: {
 
   if (gateStatus === 'BLOCK' || gateStatus === 'WARN') {
     throw new EvalGateRejectedError(
-      `Submission refused because Faithfulness Eval Gate is ${gateStatus} (${proposal.faithfulness.faithfulnessScore}%${proposal.faithfulness.judgeUnavailable ? ', deterministic-only' : ''}). 请到 Command Center 人工审核: ${commandCenterUrl}`,
+      `Submission refused because Faithfulness Eval Gate is ${gateStatus} (${proposal.faithfulness.faithfulnessScore}%${proposal.faithfulness.judgeUnavailable ? ', deterministic-only' : ''}). Please review manually in SOPPulse Command Center: ${commandCenterUrl}`,
       gateStatus,
       commandCenterUrl
     );
@@ -717,7 +717,7 @@ export async function approveAndPublishProposal(params: {
   // New Issue #1: Only authenticated human UI supervisors can execute CAPA electronic sign-off & publish
   if (channel !== 'UI') {
     throw new EvalGateRejectedError(
-      `AI/Agent channel (${channel}) is not permitted to sign CAPA or publish directly to Confluence. 请到 Command Center 人工审核并签署 CAPA: ${commandCenterUrl}`,
+      `AI/Agent channel (${channel}) is not permitted to sign CAPA or publish directly to Confluence. Please review and sign CAPA manually in SOPPulse Command Center: ${commandCenterUrl}`,
       proposal.faithfulness.gateStatus,
       commandCenterUrl
     );
@@ -736,7 +736,7 @@ export async function approveAndPublishProposal(params: {
   const actorAccountId = params.actorAccountId?.trim();
   if (!actorAccountId) {
     throw new EvalGateRejectedError(
-      `Controlled CAPA electronic sign-off requires an authenticated Atlassian user accountId. 请在 Command Center 登录后签署: ${commandCenterUrl}`,
+      `Controlled CAPA electronic sign-off requires an authenticated Atlassian user accountId. Please sign in and approve in SOPPulse Command Center: ${commandCenterUrl}`,
       proposal.faithfulness.gateStatus,
       commandCenterUrl
     );

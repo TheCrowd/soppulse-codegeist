@@ -12,7 +12,7 @@
 - **Main Track:** `Apps for Specialized Industries`
 - **Bonus Tracks:**
   - `Best Agents` (Rovo Agent — `SOPPulse Healer Agent`)
-  - `Best App with Atlassian MCP` (`rovo:mcp` — `SOPPulse Industrial SOP MCP` via `https://mcp.atlassian.com/v2/mcp`)
+  - `Best App with Atlassian MCP` (`rovo:mcp` — `SOPPulse Industrial SOP MCP` via `https://mcp.atlassian.com/forge/7714c6a8-9cc3-49b9-9c79-46a5d3ccc1b7`)
   - `Best Marketplace Published App` (free Marketplace listing + *Runs on Atlassian* `v3.0.0`)
 - **Built With Tags:**  
   `atlassian-forge`, `confluence`, `jira-service-management`, `rovo`, `mcp`, `forge-llm`, `claude`, `typescript`, `react`, `vite`
@@ -46,7 +46,7 @@ Generic AI "summarize & overwrite" bots make this **worse** in regulated environ
    - **Command Center UI** (Confluence Space Page) provides a Plant SOP Health Matrix, Side-by-Side Split Diff, clickable `[TICKET-ID]` Evidence Drawer, inline HITL editing, and a live **`Simulate Hallucination Trap`** button.
    - Final publication requires an authenticated human supervisor (`api.asUser()` + verified `/rest/api/3/myself` `accountId`), rejects stale concurrent edits with `SOP_VERSION_CONFLICT`, embeds an immutable CAPA Audit Trail table in Confluence, links directly to the published SOP (`Open Published SOP ↗`), and writes **reverse CAPA closure comments** back onto every source JSM ticket.
 5. **Governed Rovo Agent (`rovo:agent`) & External MCP Server (`rovo:mcp`):**
-   - Exposes 4 typed Forge actions (`scan-incident-drift`, `generate-sop-draft`, `evaluate-sop-draft`, `publish-sop-revision`) to both **Rovo Chat** and external MCP clients via **`https://mcp.atlassian.com/v2/mcp`**.
+   - Exposes 4 typed Forge actions (`scan-incident-drift`, `generate-sop-draft`, `evaluate-sop-draft`, `publish-sop-revision`) to both **Rovo Chat** and external MCP clients via **`https://mcp.atlassian.com/forge/7714c6a8-9cc3-49b9-9c79-46a5d3ccc1b7`** (once enabled under Atlassian Admin → Connected apps → Tools).
    - **Zero Gate Bypass:** No `forceOverride` parameter exists on Rovo/MCP. Any `WARN`/`BLOCK` draft is refused with a Command Center review link, and even `PASS` drafts transition strictly to `AWAITING_CAPA_SIGN_OFF`—ensuring AI can assist relentlessly while **only a verified human** signs regulated CAPA approvals.
 
 ---
@@ -125,4 +125,4 @@ Generic AI "summarize & overwrite" bots make this **worse** in regulated environ
    - Click **`Open Published SOP ↗`** to see Confluence v2 + CAPA Audit Trail with your real Atlassian `accountId`, then open the cited JSM ticket to see the automatic **reverse CAPA closure comment**.
 5. **Verify Rovo & Atlassian MCP:**
    - In Rovo Chat, ask **`SOPPulse Healer Agent`** to scan drift and submit a proposal—confirm it queues `AWAITING_CAPA_SIGN_OFF` rather than bypassing human sign-off.
-   - Connect any MCP client (Claude Code / Cursor) to `https://mcp.atlassian.com/v2/mcp` and invoke `scan-incident-drift`, `evaluate-sop-draft`, and `publish-sop-revision`.
+   - Enable external MCP exposure in Atlassian Admin (`Connected apps -> SOPPulse -> Tools`), connect any MCP client (MCP Inspector / Claude Code / Cursor) to `https://mcp.atlassian.com/forge/7714c6a8-9cc3-49b9-9c79-46a5d3ccc1b7` (Streamable HTTP + OAuth 2.1), and invoke `scan-incident-drift`, `evaluate-sop-draft`, and `publish-sop-revision`.

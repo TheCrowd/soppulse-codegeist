@@ -55,7 +55,9 @@ test('P0-1 & P0-5: Rovo/MCP refuses submission on WARN (judgeUnavailable) and re
       '/apps/7714c6a8-9cc3-49b9-9c79-46a5d3ccc1b7'
     )
   );
-  assert.ok((pubRes as { message?: string }).message?.includes('请到 Command Center 人工审核'));
+  assert.ok(
+    (pubRes as { message?: string }).message?.includes('Manual supervisor review required in SOPPulse Command Center')
+  );
 });
 
 test('Opus New Issue #1: Rovo/MCP on PASS transitions proposal to AWAITING_CAPA_SIGN_OFF (NEVER self-signs CAPA or publishes)', async () => {

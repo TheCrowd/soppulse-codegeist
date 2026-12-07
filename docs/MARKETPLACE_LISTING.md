@@ -102,29 +102,32 @@ Captured directly from live Forge cloud execution (`forge logs`) against Atlassi
 
 ## 4. External Atlassian MCP Verification Guide (For Best MCP Bonus Track)
 
-SOPPulse exposes 4 governed tools via `rovo:mcp` (`name: SOPPulse Industrial SOP MCP`, `tag: soppulse`) through Atlassian's official Remote MCP Server v2:
+SOPPulse exposes 4 governed tools via `rovo:mcp` (`name: SOPPulse Industrial SOP MCP`, `tag: soppulse`) through Atlassian's managed Forge MCP endpoint (`https://mcp.atlassian.com/forge/7714c6a8-9cc3-49b9-9c79-46a5d3ccc1b7`):
 - `scan-incident-drift`
 - `generate-sop-draft`
 - `evaluate-sop-draft`
 - `publish-sop-revision` (queues `PASS` drafts to `AWAITING_CAPA_SIGN_OFF`; strictly blocks `WARN`/`BLOCK` and never bypasses human CAPA sign-off)
 
-### Step-by-Step Verification in Claude Code / Cursor / VS Code
+### Step-by-Step Verification in MCP Inspector / Claude Code / Cursor / VS Code
 
-1. **Register the Official Atlassian Remote MCP Server v2:**
+1. **Enable External MCP Exposure (One-Time Admin Toggle):**
+   Open **Atlassian Administration (`admin.atlassian.com`) → Apps → Sites → `one-atlas-wfay.atlassian.net` → Connected apps → `soppulse-codegeist` → Tools** and enable **Expose tools to MCP-compatible apps**.
+2. **Register SOPPulse's Managed Forge MCP Endpoint (Streamable HTTP + OAuth 2.1):**
    - **Claude Code:**
      ```bash
-     claude mcp add --transport http atlassian https://mcp.atlassian.com/v2/mcp
+     claude mcp add --transport http soppulse https://mcp.atlassian.com/forge/7714c6a8-9cc3-49b9-9c79-46a5d3ccc1b7
      ```
    - **Cursor / VS Code (`mcp.json`):**
      ```json
      {
        "mcpServers": {
-         "atlassian": {
-           "url": "https://mcp.atlassian.com/v2/mcp"
+         "soppulse": {
+           "url": "https://mcp.atlassian.com/forge/7714c6a8-9cc3-49b9-9c79-46a5d3ccc1b7"
          }
        }
      }
      ```
+   - **Official MCP Inspector:** Run `npx -y @modelcontextprotocol/inspector`, select `Streamable HTTP`, and enter `https://mcp.atlassian.com/forge/7714c6a8-9cc3-49b9-9c79-46a5d3ccc1b7`.
 2. **Complete OAuth 2.1 Login:** When prompted by your MCP client, sign in with your Atlassian account and select the **`one-atlas-wfay.atlassian.net`** site where SOPPulse `v3.0.0` is installed.
 3. **Run 3 Verification Prompts & Capture Screenshots / Screen Recording:**
    - **Prompt A (Tool Discovery & Scan):**  

@@ -277,7 +277,7 @@ export async function actionPublishRevision(payload: {
       faithfulnessScore: proposal.faithfulness.faithfulnessScore,
       evalGateStatus: proposal.faithfulness.gateStatus,
       commandCenterUrl,
-      message: `Draft passed Faithfulness Eval (${proposal.faithfulness.faithfulnessScore}% PASS) and is queued for human CAPA electronic sign-off. AI agents cannot sign CAPA — 请到 Command Center 人工签署并发布: ${commandCenterUrl}`,
+      message: `Draft passed Faithfulness Eval (${proposal.faithfulness.faithfulnessScore}% PASS) and is queued for human CAPA electronic sign-off. AI agents cannot sign CAPA — please review and sign off in SOPPulse Command Center: ${commandCenterUrl}`,
     };
   } catch (err) {
     if (err instanceof EvalGateRejectedError) {
@@ -286,7 +286,7 @@ export async function actionPublishRevision(payload: {
         gateStatus: err.gateStatus,
         proposalId: payload.proposalId,
         commandCenterUrl: err.commandCenterUrl,
-        message: `请到 Command Center 人工审核: ${err.commandCenterUrl} (${err.message})`,
+        message: `Manual supervisor review required in SOPPulse Command Center: ${err.commandCenterUrl} (${err.message})`,
       };
     }
     if (err instanceof ProposalStateError) {

@@ -17,7 +17,7 @@
    - **Tab 2:** Confluence `SOP-CNC-001` page (showing outdated `75 °C` alarm threshold & clean v1 baseline)
    - **Tab 3:** JSM `ENGS-30` incident ticket (with **SOPPulse SOP Drift Check** issue panel ready)
    - **Tab 4:** Atlassian **Rovo Chat** (`SOPPulse Healer Agent` selected)
-   - **Tab 5 (or Split Terminal):** External MCP client (Claude Code / Cursor) connected to `https://mcp.atlassian.com/v2/mcp`
+   - **Tab 5 (or Split Terminal):** External MCP client (MCP Inspector / Claude Code / Cursor) connected to `https://mcp.atlassian.com/forge/7714c6a8-9cc3-49b9-9c79-46a5d3ccc1b7`
 3. **Verify Settings inside Command Center:**
    - Confluence Space Key: `SOP` | JSM Project Key: `ENGS` | Faithfulness Threshold: `90%` | Demo Mode Fallback: **`OFF`**.
 
@@ -53,9 +53,9 @@
 ### 3:05 – 3:45 | Non-Bypassable Rovo Agent & External Atlassian MCP Client (40s)
 - **Visual:**
   1. Switch to **Tab 4 (Rovo Chat)**: Ask **SOPPulse Healer Agent** to scan & submit a `PASS` proposal → show it transitions ONLY to **`AWAITING_CAPA_SIGN_OFF`** and returns a Command Center link (never self-signs CAPA!), and refuses any `WARN/BLOCK` draft.
-  2. Switch to **Tab 5 (External MCP Client)**: Show Claude Code / Cursor connected to **`https://mcp.atlassian.com/v2/mcp`** invoking `scan-incident-drift` / `evaluate-sop-draft` / `publish-sop-revision` with identical non-bypassable governance.
+  2. Switch to **Tab 5 (External MCP Client)**: Show MCP Inspector / Claude Code connected to **`https://mcp.atlassian.com/forge/7714c6a8-9cc3-49b9-9c79-46a5d3ccc1b7`** discovering all 4 SOPPulse tools and invoking `scan-incident-drift` / `publish-sop-revision` with identical non-bypassable governance.
 - **Narration:**  
-  *"Through **Atlassian Rovo** and our **Atlassian MCP** server, reliability engineers can scan drift and audit claims right from Rovo Chat or external clients like Claude Code via `mcp.atlassian.com/v2/mcp`. Crucially, AI can NEVER forge a CAPA signature or bypass a `WARN` or `BLOCK` gate—even on `PASS`, Rovo and MCP queue the draft to `AWAITING_CAPA_SIGN_OFF` for authenticated human sign-off."*
+  *"Through **Atlassian Rovo** and our **Atlassian Forge MCP** server, reliability engineers can scan drift and audit claims right from Rovo Chat or external MCP clients via `mcp.atlassian.com/forge/<appId>`. Crucially, AI can NEVER forge a CAPA signature or bypass a `WARN` or `BLOCK` gate—even on `PASS`, Rovo and MCP queue the draft to `AWAITING_CAPA_SIGN_OFF` for authenticated human sign-off."*
 
 ### 3:45 – 4:00 | Wrap-Up: Verified Benchmarks & Runs on Atlassian (15s)
 - **Visual:** Flash a clean summary slide (or `README.md` metrics table + Forge CLI `eligible for the Runs on Atlassian program` badge).

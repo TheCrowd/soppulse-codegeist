@@ -174,11 +174,16 @@ npm --prefix static/command-center run dev
    # Reset Confluence SOPs back to v1 baseline before a clean demo recording
    npx tsx scripts/reset-cloud.ts --site <your-site>.atlassian.net --space SOP
    ```
-3. **Connect an External MCP Client via Atlassian Remote MCP Server v2:**
-   ```bash
-   # Claude Code
-   claude mcp add --transport http atlassian https://mcp.atlassian.com/v2/mcp
-   ```
+3. **Connect an External MCP Client to SOPPulse's Forge MCP Server:**
+   - First, enable external MCP exposure once in **Atlassian Administration (`admin.atlassian.com`) → Apps → Sites → `[Your Site]` → Connected apps → `SOPPulse` → Tools → Enable "Expose tools to MCP-compatible apps"**.
+   - Connect any MCP client (Claude Code, Cursor, VS Code, or `@modelcontextprotocol/inspector`) using **Streamable HTTP + OAuth 2.1**:
+     ```bash
+     # Claude Code
+     claude mcp add --transport http soppulse https://mcp.atlassian.com/forge/7714c6a8-9cc3-49b9-9c79-46a5d3ccc1b7
+
+     # Or test visually with the official MCP Inspector
+     npx -y @modelcontextprotocol/inspector
+     ```
    Complete OAuth 2.1 login, choose the Atlassian site where SOPPulse is installed, and invoke `scan-incident-drift`, `generate-sop-draft`, `evaluate-sop-draft`, and `publish-sop-revision`.
 
 ---
