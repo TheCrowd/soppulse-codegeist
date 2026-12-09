@@ -13,7 +13,9 @@
 - **Bonus Tracks:**
   - `Best Agents` (Rovo Agent — `SOPPulse Healer Agent`)
   - `Best App with Atlassian MCP` (`rovo:mcp` — `SOPPulse Industrial SOP MCP` via `https://mcp.atlassian.com/forge/7714c6a8-9cc3-49b9-9c79-46a5d3ccc1b7`)
-  - `Best Marketplace Published App` (free Marketplace listing + *Runs on Atlassian* `v3.0.0`)
+  - `Best Marketplace Published App` (free Marketplace listing submitted — App ID `3978872757` + *Runs on Atlassian* `v3.5.0`)
+- **Demo Video (YouTube, 3m 07s):** `https://youtu.be/JyG6QXwVbv0`
+- **Public GitHub Repository:** `https://github.com/TheCrowd/soppulse-codegeist`
 - **Built With Tags:**  
   `atlassian-forge`, `confluence`, `jira-service-management`, `rovo`, `mcp`, `forge-llm`, `claude`, `typescript`, `react`, `vite`
 
@@ -54,7 +56,7 @@ Generic AI "summarize & overwrite" bots make this **worse** in regulated environ
 ## How We Built It
 
 - **Platform & Runtime:** Atlassian Forge (`nodejs22.x`), TypeScript, React + Vite Custom UI (`@forge/bridge`), `@forge/api`, `@forge/kvs`, `@forge/events` (300s async pipeline consumer), and `@forge/llm`.
-- **100% Runs on Atlassian (Zero Data Egress):** Zero external `fetch()` calls in `src/`. Both `development` and `production` (`v3.0.0`) are verified **eligible for the Runs on Atlassian program**.
+- **100% Runs on Atlassian (Zero Data Egress):** Zero external `fetch()` calls in `src/`. Production (`v3.5.0`) is verified **eligible for the Runs on Atlassian program**.
 - **Production-Grade Storage & Governance:**
   - Isolated per-proposal KVS keys (`soppulse:proposal:<id>`) + index key to prevent KVS size-limit exhaustion and parallel worker clobbering.
   - Bounded concurrency helper (`runWithConcurrency(..., 3)`) for Confluence/JSM batch calls.
@@ -65,7 +67,7 @@ Generic AI "summarize & overwrite" bots make this **worse** in regulated environ
 
 ## Challenges We Ran Into (And How Red-Teaming Made SOPPulse Stronger)
 
-1. **Adversarial Guardrail Edge Cases:** Our initial deterministic verifier passed naive happy-path tests, but red-team probing revealed subtle bypasses: substring matches (`5 sec` matching `15 sec`, `v4.2` matching `v4.21`), missing lower bounds in ranges (`2–3 min`), deleting one LOTO line while another LOTO line remained, inverting `"Do not bypass interlock"` into `"Bypass interlock"`, and reordering an action ahead of LOTO. We rebuilt `evalService.ts` with token-boundary parsing, per-line safety diffing, negation/polarity checks, and ordering invariants—then locked all 4 probes into our permanent **21-case adversarial benchmark**.
+1. **Adversarial Guardrail Edge Cases:** Our initial deterministic verifier passed naive happy-path tests, but red-team probing revealed subtle bypasses: substring matches (`5 sec` matching `15 sec`, `v4.2` matching `v4.21`), missing lower bounds in ranges (`2–3 min`), deleting one LOTO line while another LOTO line remained, inverting `"Do not bypass interlock"` into `"Bypass interlock"`, and reordering an action ahead of LOTO. We rebuilt `evalService.ts` with token-boundary parsing, per-line safety diffing, negation/polarity checks, multi-source corroboration, and ordering invariants—then locked every probe into our permanent **23-case adversarial benchmark**.
 2. **Preventing AI Self-Approval via Rovo & MCP:** Early drafts let Rovo/MCP publish directly on `PASS`, which would effectively allow an AI agent to stamp a human CAPA attestation. We hardened `publish-sop-revision` so Rovo/MCP can only queue `PASS` proposals into `AWAITING_CAPA_SIGN_OFF` and link the supervisor to the authenticated UI.
 3. **Confluence Storage Format Fidelity:** Regex paragraph replacement destroys tables and Confluence macros. We engineered block-level patching in `confluenceService.ts` that emits semantic `<ol>/<ul>` lists while preserving existing `<table>` and `<ac:structured-macro>` blocks verbatim, guarded by `SOP_VERSION_CONFLICT` optimistic locking.
 
@@ -88,7 +90,7 @@ Generic AI "summarize & overwrite" bots make this **worse** in regulated environ
 
 ## Accomplishments That We're Proud Of
 
-- **Verified Runs on Atlassian (`v3.1.0`):** Zero external egress across both `development` and `production` deployments, keeping sensitive factory and MedTech CAPA records strictly inside Atlassian Cloud.
+- **Verified Runs on Atlassian (`v3.5.0`):** Zero external egress in production, keeping sensitive factory and MedTech CAPA records strictly inside Atlassian Cloud.
 - **Reproducible 23/23 Adversarial Eval Benchmark & 19/19 Security Unit Tests:** `100%` grounded faithfulness, **`16/16 (100%)` adversarial trap recall** (including single-source human typo protection `EVAL-22` and customer comment prompt-injection defense `EVAL-23`), `100%/100%` clustering precision & recall, and `0` Forge lint errors/warnings.
 - **Real Cloud `@forge/llm` Unit Economics:** Verified live in Forge Cloud with `claude-haiku-5-5` (`11.33s` / `5,549 tokens`) drafting and `claude-sonnet-5-5` (`8.43s` / `3,411 tokens`) judging — **~19.8s end-to-end and ~\$0.02–\$0.03 compute equivalent per controlled SOP revision**.
 - **Event-Driven Zero-Touch Trigger + ISO CAPA Effectiveness Loop:** `avi:jira:updated:issue` flags SOP drift the instant a technician resolves a ticket; published CAPAs post reverse closure comments to JSM and track real pre- vs. post-CAPA incident recurrence (`Recurrence ↓ X%`).

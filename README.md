@@ -8,7 +8,8 @@
 > **Theme:** *Build with context. Ship with confidence.*  
 > **Main Track:** Apps for Specialized Industries (Smart Manufacturing, Energy & MedTech CAPA Operations)  
 > **Bonus Tracks:** Best Agents (Rovo) • Best App with Atlassian MCP • Best Marketplace Published App  
-> **Platform Trust:** Verified **Eligible for the Runs on Atlassian Program** (`v3.1.0` — Zero External Data Egress)
+> **Platform Trust:** Verified **Eligible for the Runs on Atlassian Program** (`v3.5.0` — Zero External Data Egress)  
+> **Demo Video (3 min):** [Watch SOPPulse Live Demo on YouTube](https://youtu.be/JyG6QXwVbv0)
 
 **SOPPulse** eliminates regulated-industry **"SOP Rot"** across **Jira Service Management (JSM)** and **Confluence Cloud**. When field technicians fix recurring equipment failures in JSM and close incidents, Confluence Standard Operating Procedures (SOPs) silently fall out of sync with reality—causing repeat downtime, missed safety interlocks, and ISO/FDA audit findings.
 
@@ -30,7 +31,7 @@ flowchart LR
         JCM["Bidirectional CAPA\nClosure Comments (asUser)"]
     end
 
-    subgraph Forge["Atlassian Forge v3.0.0 (nodejs22.x • Runs on Atlassian)"]
+    subgraph Forge["Atlassian Forge v3.5.0 (nodejs22.x • Runs on Atlassian)"]
         TR["Scheduled Trigger\n& Manual Scan"] --> Q["Forge Async Queue\n(@forge/events • 300s)"]
         Q --> CL["Root-Cause Clustering\n& Domain-Agnostic Matcher"]
         CL --> DR["Fast Drafter\n@forge/llm (claude-haiku-5-5)"]

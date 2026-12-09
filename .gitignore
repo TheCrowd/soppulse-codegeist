@@ -8,6 +8,7 @@ static/command-center/build/
 .github/skills/
 .vscode/
 evals/results/*.json
+video/
 *.log
 .DS_Store
 Thumbs.db
